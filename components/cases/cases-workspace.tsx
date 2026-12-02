@@ -1,9 +1,9 @@
 "use client"
 
 import Link from "next/link"
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useRouter } from "next/navigation"
-import { GripVertical, MoreHorizontal, Plus, X } from "lucide-react"
+import { ChevronDown, GripVertical, MoreHorizontal, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { EmptyState, FormField, PageHeader, reportError } from "@/components/bits"
 import { SuiteTree } from "@/components/cases/suite-tree"
@@ -56,6 +56,7 @@ import {
   priorityLabel,
 } from "@/lib/labels"
 import { descendantIds, flattenSuites, suitePath } from "@/lib/suites"
+import { publishSuitePanelWidth } from "@/lib/suite-panel-layout"
 import { caseCode } from "@/lib/text"
 import { useWorkspace } from "@/components/use-workspace"
 import { cn } from "@/lib/utils"
@@ -67,7 +68,8 @@ import type {
   TestCase,
 } from "@/lib/types"
 
-const PAGE_SIZE = 12
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const
+const DEFAULT_PAGE_SIZE = 50
 
 type BulkMode =
   | "suite"
@@ -99,6 +101,8 @@ export function CasesWorkspace() {
     dir: "asc",
   })
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number | "all">(DEFAULT_PAGE_SIZE)
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [treeOpen, setTreeOpen] = useState(false)
   const [bulk, setBulk] = useState<BulkMode>(null)
@@ -114,7 +118,11 @@ export function CasesWorkspace() {
   const suiteResizeStart = useRef<{ x: number; width: number } | null>(null)
   const shift = useRef(false)
 
-  const filterKey = [query, priority, execution, status, sprintId, tag, suiteId, sort.key, sort.dir].join("|")
+  useEffect(() => {
+    publishSuitePanelWidth(suiteWidth)
+  }, [suiteWidth])
+
+  const filterKey = [query, priority, execution, status, sprintId, tag, suiteId, sort.key, sort.dir, String(pageSize)].join("|")
   const selectionKey = [project?.id ?? "", suiteId, query, priority, execution, status, sprintId, tag].join("|")
   const [appliedFilter, setAppliedFilter] = useState(filterKey)
   const [selectionScope, setSelectionScope] = useState(selectionKey)
@@ -160,11 +168,12 @@ export function CasesWorkspace() {
     )
   }, [project, projectCases, suites, suiteId, query, priority, execution, status, sprintId, tag, sort])
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const effectivePageSize = pageSize === "all" ? Math.max(filtered.length, 1) : pageSize
+  const pageCount = Math.max(1, Math.ceil(filtered.length / effectivePageSize))
   if (!filtersChanged && page > pageCount) setPage(pageCount)
   const safePage = filtersChanged ? 1 : Math.min(page, pageCount)
-  const start = (safePage - 1) * PAGE_SIZE
-  const pageItems = filtered.slice(start, start + PAGE_SIZE)
+  const start = (safePage - 1) * effectivePageSize
+  const pageItems = filtered.slice(start, start + effectivePageSize)
   const allPageSelected = pageItems.length > 0 && pageItems.every((item) => selected.has(item.id))
   const somePageSelected = pageItems.some((item) => selected.has(item.id))
   const tags = [...new Set(projectCases.flatMap((item) => item.tags))].sort((a, b) =>
@@ -199,7 +208,7 @@ export function CasesWorkspace() {
   function moveSuiteResize(event: ReactPointerEvent<HTMLDivElement>) {
     const start = suiteResizeStart.current
     if (!start) return
-    setSuiteWidth(Math.min(420, Math.max(220, start.width + event.clientX - start.x)))
+    setSuiteWidth(Math.min(720, Math.max(220, start.width + event.clientX - start.x)))
   }
 
   function toggleOne(id: string, index: number) {
@@ -295,6 +304,7 @@ export function CasesWorkspace() {
       : null,
     tag !== "todas" ? { label: `Etiqueta: ${tag}`, clear: () => setTag("todas") } : null,
   ].filter((item): item is { label: string; clear: () => void } => Boolean(item))
+  const hiddenActiveFilterCount = [priority !== "todas", execution !== "todas", tag !== "todas"].filter(Boolean).length
 
   const tree = (
     <SuiteTree
@@ -326,7 +336,7 @@ export function CasesWorkspace() {
         aria-label="Cambiar ancho de la columna de suites"
         aria-orientation="vertical"
         aria-valuemin={220}
-        aria-valuemax={420}
+        aria-valuemax={720}
         aria-valuenow={suiteWidth}
         tabIndex={0}
         title="Arrastra para cambiar el ancho"
@@ -337,7 +347,7 @@ export function CasesWorkspace() {
         onPointerCancel={() => { suiteResizeStart.current = null }}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setSuiteWidth((width) => Math.max(220, width - 16))
-          if (event.key === "ArrowRight") setSuiteWidth((width) => Math.min(420, width + 16))
+          if (event.key === "ArrowRight") setSuiteWidth((width) => Math.min(720, width + 16))
         }}
       >
         <GripVertical className="pointer-events-none size-4" aria-hidden="true" />
@@ -346,33 +356,44 @@ export function CasesWorkspace() {
         <div className="grid gap-4">
           <PageHeader
             title="Casos de prueba"
-            description="Busca, filtra, mueve y edita los casos de prueba del proyecto."
+            description="Busca, filtra y edita los casos del proyecto."
             actions={
               <>
                 <Button variant="outline" className="lg:hidden" onClick={() => setTreeOpen(true)}>
                   Suites
                 </Button>
-                <Button variant="outline" onClick={() => exportCases(projectCases, suites, "casos.csv")} disabled={projectCases.length === 0}>
-                  CSV
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={projectCases.length === 0}
-                  onClick={() => downloadText("casos.json", JSON.stringify(projectCases, null, 2), "application/json")}
-                >
-                  JSON
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => downloadPlaywrightAgentPackage(project, projectCases, suites)}
-                  disabled={projectCases.length === 0}
-                >
-                  Paquete Playwright
-                </Button>
-
-                <Button variant="outline" onClick={() => setImportOpen(true)}>
-                  Importar
-                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" aria-label="Datos e importación">
+                      Datos
+                      <ChevronDown className="size-4 opacity-70" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      disabled={projectCases.length === 0}
+                      onSelect={() => exportCases(projectCases, suites, "casos.csv")}
+                    >
+                      Exportar CSV
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={projectCases.length === 0}
+                      onSelect={() =>
+                        downloadText("casos.json", JSON.stringify(projectCases, null, 2), "application/json")
+                      }
+                    >
+                      Exportar JSON
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={projectCases.length === 0}
+                      onSelect={() => downloadPlaywrightAgentPackage(project, projectCases, suites)}
+                    >
+                      Paquete Playwright
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => setImportOpen(true)}>Importar…</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Button
                   onClick={() => router.push(`/proyectos/${project.id}/casos/nuevo`)}
                   disabled={suites.length === 0}
@@ -419,7 +440,52 @@ export function CasesWorkspace() {
                     aria-label="Buscar casos"
                     className="xl:max-w-sm"
                   />
-                  <div className="flex w-full min-w-0 flex-wrap gap-2">
+                  <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+                    <EnumSelect
+                      size="sm"
+                      ariaLabel="Filtrar por estado"
+                      className="w-[calc(50%-0.25rem)] min-w-0 sm:w-36"
+                      value={status}
+                      onChange={setStatus}
+                      options={[
+                        { value: "todos", label: "Estado" },
+                        ...caseStatuses.map((item) => ({
+                          value: item,
+                          label: caseStatusLabel[item],
+                        })),
+                      ]}
+                    />
+                    <EnumSelect
+                      size="sm"
+                      ariaLabel="Filtrar por sprint"
+                      className="w-[calc(50%-0.25rem)] min-w-0 sm:w-44"
+                      value={sprintId}
+                      onChange={setSprintId}
+                      options={[
+                        { value: "todos", label: "Sprint" },
+                        ...sprints.map((item) => ({ value: item.id, label: item.name })),
+                      ]}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1"
+                      aria-expanded={moreFiltersOpen}
+                      onClick={() => setMoreFiltersOpen((open) => !open)}
+                    >
+                      Más filtros
+                      {hiddenActiveFilterCount > 0 ? (
+                        <span className="rounded-full bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+                          {hiddenActiveFilterCount}
+                        </span>
+                      ) : null}
+                      <ChevronDown className={cn("size-3.5 opacity-70 transition-transform", moreFiltersOpen && "rotate-180")} />
+                    </Button>
+                  </div>
+                </div>
+                {moreFiltersOpen ? (
+                  <div className="flex w-full min-w-0 flex-wrap gap-2 rounded-lg border bg-muted/20 p-2">
                     <EnumSelect
                       size="sm"
                       ariaLabel="Filtrar por prioridad"
@@ -447,31 +513,6 @@ export function CasesWorkspace() {
                     />
                     <EnumSelect
                       size="sm"
-                      ariaLabel="Filtrar por estado"
-                      className="w-[calc(50%-0.25rem)] min-w-0 sm:w-36"
-                      value={status}
-                      onChange={setStatus}
-                      options={[
-                        { value: "todos", label: "Estado" },
-                        ...caseStatuses.map((item) => ({
-                          value: item,
-                          label: caseStatusLabel[item],
-                        })),
-                      ]}
-                    />
-                    <EnumSelect
-                      size="sm"
-                      ariaLabel="Filtrar por sprint"
-                      className="w-[calc(50%-0.25rem)] min-w-0 sm:w-44"
-                      value={sprintId}
-                      onChange={setSprintId}
-                      options={[
-                        { value: "todos", label: "Sprint" },
-                        ...sprints.map((item) => ({ value: item.id, label: item.name })),
-                      ]}
-                    />
-                    <EnumSelect
-                      size="sm"
                       ariaLabel="Filtrar por etiqueta"
                       className="w-full min-w-0 sm:w-40"
                       value={tag}
@@ -482,7 +523,7 @@ export function CasesWorkspace() {
                       ]}
                     />
                   </div>
-                </div>
+                ) : null}
                 {activeFilters.length > 0 ? (
                   <div className="flex flex-wrap gap-2">
                     {activeFilters.map((filter) => (
@@ -702,28 +743,54 @@ export function CasesWorkspace() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
                     <span>
-                      {start + 1}–{Math.min(start + PAGE_SIZE, filtered.length)} de {filtered.length}
+                      {filtered.length === 0
+                        ? "0 de 0"
+                        : `${start + 1}–${Math.min(start + effectivePageSize, filtered.length)} de ${filtered.length}`}
                     </span>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={safePage <= 1}
-                        onClick={() => setPage(safePage - 1)}
-                      >
-                        Anterior
-                      </Button>
-                      <span className="tabular-nums">
-                        {safePage} / {pageCount}
-                      </span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={safePage >= pageCount}
-                        onClick={() => setPage(safePage + 1)}
-                      >
-                        Siguiente
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1.5 text-xs">
+                        <span className="sr-only sm:not-sr-only sm:inline">Mostrar</span>
+                        <EnumSelect
+                          size="sm"
+                          ariaLabel="Cantidad por página"
+                          className="w-[7.5rem]"
+                          value={String(pageSize)}
+                          onChange={(value) => {
+                            setPageSize(value === "all" ? "all" : Number(value))
+                            setPage(1)
+                          }}
+                          options={[
+                            ...PAGE_SIZE_OPTIONS.map((size) => ({
+                              value: String(size),
+                              label: `${size} por página`,
+                            })),
+                            { value: "all", label: "Todos" },
+                          ]}
+                        />
+                      </label>
+                      {pageSize !== "all" ? (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={safePage <= 1}
+                            onClick={() => setPage(safePage - 1)}
+                          >
+                            Anterior
+                          </Button>
+                          <span className="tabular-nums">
+                            {safePage} / {pageCount}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={safePage >= pageCount}
+                            onClick={() => setPage(safePage + 1)}
+                          >
+                            Siguiente
+                          </Button>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                 </>

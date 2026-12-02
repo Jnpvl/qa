@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import {
   Bug,
@@ -49,6 +49,12 @@ import {
 } from "@/components/ui/sheet"
 import { product } from "@/lib/product"
 import { replaceWorkspaceMembers, useStore } from "@/lib/store"
+import {
+  SUITE_PANEL_WIDTH_EVENT,
+  SUITE_SIDEBAR_COLLAPSE_AT,
+  SUITE_SIDEBAR_EXPAND_BELOW,
+  type SuitePanelWidthDetail,
+} from "@/lib/suite-panel-layout"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/components/auth/auth-provider"
 
@@ -90,6 +96,9 @@ function ShellFrame({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const suiteAutoCollapsed = useRef(false)
+  const suitePanelWidth = useRef(0)
+  const onCasosRoute = /\/casos(?:\/|$)/.test(pathname)
 
   useEffect(() => {
     function onBackendSync(event: Event) {
@@ -102,6 +111,37 @@ function ShellFrame({ children }: { children: ReactNode }) {
       window.removeEventListener("qa-backend-sync", onBackendSync)
     }
   }, [])
+
+  useEffect(() => {
+    function onSuitePanelWidth(event: Event) {
+      const width = (event as CustomEvent<SuitePanelWidthDetail>).detail?.width
+      if (typeof width !== "number" || !Number.isFinite(width)) return
+      const wasWide = suitePanelWidth.current >= SUITE_SIDEBAR_COLLAPSE_AT
+      const isWide = width >= SUITE_SIDEBAR_COLLAPSE_AT
+      const isNarrow = width < SUITE_SIDEBAR_EXPAND_BELOW
+      suitePanelWidth.current = width
+      if (!wasWide && isWide) {
+        setSidebarCollapsed((collapsed) => {
+          if (collapsed) return collapsed
+          suiteAutoCollapsed.current = true
+          return true
+        })
+      } else if (isNarrow && suiteAutoCollapsed.current) {
+        suiteAutoCollapsed.current = false
+        setSidebarCollapsed(false)
+      }
+    }
+    window.addEventListener(SUITE_PANEL_WIDTH_EVENT, onSuitePanelWidth)
+    return () => window.removeEventListener(SUITE_PANEL_WIDTH_EVENT, onSuitePanelWidth)
+  }, [])
+
+  useEffect(() => {
+    if (onCasosRoute) return
+    suitePanelWidth.current = 0
+    if (!suiteAutoCollapsed.current) return
+    suiteAutoCollapsed.current = false
+    setSidebarCollapsed(false)
+  }, [onCasosRoute])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -215,7 +255,10 @@ function ShellFrame({ children }: { children: ReactNode }) {
             className="hidden md:inline-flex"
             aria-label={sidebarCollapsed ? "Expandir menú principal" : "Contraer menú principal"}
             title={sidebarCollapsed ? "Expandir menú principal" : "Contraer menú principal"}
-            onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+            onClick={() => {
+              suiteAutoCollapsed.current = false
+              setSidebarCollapsed((collapsed) => !collapsed)
+            }}
           >
             {sidebarCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
           </Button>

@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useRouter } from "next/navigation"
-import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { FormField, PageHeader, reportError } from "@/components/bits"
 import { SuiteTree } from "@/components/cases/suite-tree"
@@ -37,7 +37,8 @@ import {
   severities,
   severityLabel,
 } from "@/lib/labels"
-import { flattenSuites, suitePath } from "@/lib/suites"
+import { flattenSuites } from "@/lib/suites"
+import { publishSuitePanelWidth } from "@/lib/suite-panel-layout"
 import { formatBytes, readAttachment } from "@/lib/attachments"
 import { FilePicker } from "@/components/file-picker"
 import { caseCode, createId, formatDateTime, normalize } from "@/lib/text"
@@ -111,10 +112,16 @@ export function CaseEditor() {
   const [creatingSuite, setCreatingSuite] = useState(false)
   const [suiteName, setSuiteName] = useState("")
   const [suiteWidth, setSuiteWidth] = useState(288)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const suiteResizeStart = useRef<{ x: number; width: number } | null>(null)
+
+  useEffect(() => {
+    publishSuitePanelWidth(suiteWidth)
+  }, [suiteWidth])
 
   if (project && loadedKey !== loadKey) {
     setLoadedKey(loadKey)
+    setDetailsOpen(false)
     if (isNew) {
       const preferred = suites.find((suite) => suite.id === store.preferredSuiteId)?.id ?? suites[0]?.id ?? ""
       setNavigationSuiteId(preferred)
@@ -206,7 +213,7 @@ export function CaseEditor() {
 
   const code = testCase ? caseCode(project.key, testCase.number, testCase.idPrefix, testCase.customId) : "Nuevo"
   const knownTags = [...new Set(data.cases.filter((item) => item.projectId === project.id).flatMap((item) => item.tags))]
-  const currentSuitePath = suitePath(suites, testCase?.suiteId ?? draft.suiteId).join(" / ")
+  const projectRequirements = (data.requirements ?? []).filter((item) => item.projectId === project.id)
 
   function startSuiteResize(event: ReactPointerEvent<HTMLDivElement>) {
     suiteResizeStart.current = { x: event.clientX, width: suiteWidth }
@@ -216,7 +223,7 @@ export function CaseEditor() {
   function moveSuiteResize(event: ReactPointerEvent<HTMLDivElement>) {
     const start = suiteResizeStart.current
     if (!start) return
-    setSuiteWidth(Math.min(420, Math.max(220, start.width + event.clientX - start.x)))
+    setSuiteWidth(Math.min(720, Math.max(220, start.width + event.clientX - start.x)))
   }
 
   function update(patch: Partial<CaseDraft>) {
@@ -330,7 +337,7 @@ export function CaseEditor() {
         aria-label="Cambiar ancho de suites y casos"
         aria-orientation="vertical"
         aria-valuemin={220}
-        aria-valuemax={420}
+        aria-valuemax={720}
         aria-valuenow={suiteWidth}
         tabIndex={0}
         title="Arrastra para cambiar el ancho"
@@ -341,7 +348,7 @@ export function CaseEditor() {
         onPointerCancel={() => { suiteResizeStart.current = null }}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setSuiteWidth((width) => Math.max(220, width - 16))
-          if (event.key === "ArrowRight") setSuiteWidth((width) => Math.min(420, width + 16))
+          if (event.key === "ArrowRight") setSuiteWidth((width) => Math.min(720, width + 16))
         }}
       >
         <GripVertical className="pointer-events-none size-4" aria-hidden="true" />
@@ -399,22 +406,6 @@ export function CaseEditor() {
         }
       />
 
-      <section className="flex min-w-0 flex-wrap items-end justify-between gap-3 rounded-lg border bg-muted/20 p-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-muted-foreground">Suite</p>
-          <p className="mt-1 truncate text-sm font-medium" title={currentSuitePath}>{currentSuitePath || "Sin suite"}</p>
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => requestNavigation(caseCollectionUrl, testCase?.suiteId ?? draft.suiteId)}
-          >
-            Ver casos de la suite
-          </Button>
-        </div>
-      </section>
-
       <FormField label="Título" htmlFor="case-title">
         <Input
           id="case-title"
@@ -425,151 +416,28 @@ export function CaseEditor() {
         />
       </FormField>
 
-      <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
-        <FormField label="Suite">
-          <EnumSelect
-            value={draft.suiteId || flat[0]?.suite.id || "missing"}
-            onChange={(suiteId) => update({ suiteId })}
-            options={flat.map((row) => ({
-              value: row.suite.id,
-              label: `${"— ".repeat(row.depth)}${row.suite.name}`,
-            }))}
-          />
-        </FormField>
-        <FormField label="Estado">
-          <EnumSelect
-            value={draft.status}
-            onChange={(status) => update({ status })}
-            options={caseStatuses.map((item) => ({ value: item, label: caseStatusLabel[item] }))}
-          />
-        </FormField>
-        <FormField label="Prioridad">
-          <EnumSelect
-            value={draft.priority}
-            onChange={(priority) => update({ priority })}
-            options={priorities.map((item) => ({ value: item, label: priorityLabel[item] }))}
-          />
-        </FormField>
-        <FormField label="Severidad">
-          <EnumSelect
-            value={draft.severity}
-            onChange={(severity) => update({ severity })}
-            options={severities.map((item) => ({ value: item, label: severityLabel[item] }))}
-          />
-        </FormField>
-        <FormField label="Tipo">
-          <EnumSelect
-            value={draft.kind}
-            onChange={(kind) => update({ kind })}
-            options={kinds.map((item) => ({ value: item, label: kindLabel[item] }))}
-          />
-        </FormField>
-        <FormField label="Ejecución" hint="Manual, automatizado o ambos. El tablero usa este dato para la cobertura.">
-          <EnumSelect
-            value={draft.executionType}
-            onChange={(executionType) => update({ executionType })}
-            options={executionTypes.map((item) => ({ value: item, label: executionLabel[item] }))}
-          />
-        </FormField>
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1">
+          <FormField label="Suite">
+            <EnumSelect
+              value={draft.suiteId || flat[0]?.suite.id || "missing"}
+              onChange={(suiteId) => update({ suiteId })}
+              options={flat.map((row) => ({
+                value: row.suite.id,
+                label: `${"— ".repeat(row.depth)}${row.suite.name}`,
+              }))}
+            />
+          </FormField>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          className="shrink-0"
+          onClick={() => requestNavigation(caseCollectionUrl, testCase?.suiteId ?? draft.suiteId)}
+        >
+          Ver casos
+        </Button>
       </div>
-
-      <FormField label="Sprints" hint="Un caso puede entrar en más de un sprint.">
-        {sprints.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Este proyecto no tiene sprints.{" "}
-            <Link href={`/proyectos/${project.id}/sprints`} className="text-primary underline-offset-2 hover:underline">
-              Crear un sprint
-            </Link>
-          </p>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {sprints.map((sprint) => {
-              const checked = draft.sprintIds.includes(sprint.id)
-              return (
-                <label key={sprint.id} className="flex items-start gap-2 rounded-lg border px-3 py-2">
-                  <Checkbox
-                    checked={checked}
-                    onCheckedChange={(value) => {
-                      const on = value === true
-                      update({
-                        sprintIds: on
-                          ? [...draft.sprintIds, sprint.id]
-                          : draft.sprintIds.filter((id) => id !== sprint.id),
-                      })
-                    }}
-                  />
-                  <span>
-                    <span className="block text-sm">{sprint.name}</span>
-                    <span className="block text-xs text-muted-foreground">{sprint.goal}</span>
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-        )}
-      </FormField>
-
-      <section className="grid gap-3 rounded-xl border border-border/80 bg-muted/35 p-4">
-        <h2 className="font-medium">Trazabilidad y automatización</h2>
-        <FormField label="Requisitos / historias" hint="IDs de Azure DevOps u otros requisitos del proyecto.">
-          <div className="grid gap-2">
-            {(data.requirements ?? []).filter((item) => item.projectId === project.id).map((item) => (
-              <label key={item.id} className="flex items-center gap-2 text-sm">
-                <Checkbox checked={draft.requirementIds.includes(item.id)} onCheckedChange={(value) => update({ requirementIds: value === true ? [...draft.requirementIds, item.id] : draft.requirementIds.filter((id) => id !== item.id) })} />
-                <span>{item.key ? `${item.key} · ` : ""}{item.title}</span>
-              </label>
-            ))}
-            {(data.requirements ?? []).filter((item) => item.projectId === project.id).length === 0 ? <p className="text-sm text-muted-foreground">Aún no hay requisitos registrados.</p> : null}
-          </div>
-        </FormField>
-        <FormField label="Estado de automatización">
-          <EnumSelect value={draft.automationStatus} onChange={(automationStatus) => update({ automationStatus })} options={[{value:"candidato",label:"Candidato"},{value:"planeado",label:"Planeado"},{value:"automatizado",label:"Automatizado"},{value:"no_aplica",label:"No aplica"}]} />
-        </FormField>
-        <FormField label="Referencia de Playwright" hint="Ruta o nombre del test en el repositorio; por ejemplo tests/checkout.spec.ts.">
-          <Input value={draft.automationRef} onChange={(event) => update({ automationRef: event.target.value })} placeholder="tests/checkout.spec.ts" />
-        </FormField>
-      </section>
-
-      <FormField label="Etiquetas">
-        <div className="flex flex-wrap gap-2">
-          {draft.tags.map((tag) => (
-            <Badge key={tag} variant="secondary" className="gap-1">
-              {tag}
-              <button
-                type="button"
-                className="text-muted-foreground"
-                aria-label={`Quitar ${tag}`}
-                onClick={() => update({ tags: draft.tags.filter((item) => item !== tag) })}
-              >
-                ×
-              </button>
-            </Badge>
-          ))}
-        </div>
-        <div className="flex gap-2">
-          <Input
-            value={tagDraft}
-            list="case-tags"
-            onChange={(event) => setTagDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault()
-                addTag()
-              }
-            }}
-            placeholder="Agregar etiqueta y pulsar Enter"
-            aria-label="Nueva etiqueta"
-          />
-          <Button type="button" variant="outline" onClick={addTag}>
-            Agregar
-          </Button>
-        </div>
-        <datalist id="case-tags">
-          {knownTags.map((tag) => (
-            <option key={tag} value={tag} />
-          ))}
-        </datalist>
-      </FormField>
 
       <FormField label="Precondiciones" htmlFor="preconditions">
         <Textarea
@@ -676,6 +544,203 @@ export function CaseEditor() {
           ))
         )}
       </div>
+
+      <section className="rounded-xl border border-border/80 bg-muted/20">
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+          aria-expanded={detailsOpen}
+          onClick={() => setDetailsOpen((open) => !open)}
+        >
+          <span className="min-w-0">
+            <span className="block text-sm font-medium">Más detalles</span>
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+              {detailsOpen
+                ? "Estado, prioridad, severidad, tipo, ejecución, sprints, etiquetas y trazabilidad"
+                : [
+                    caseStatusLabel[draft.status],
+                    priorityLabel[draft.priority],
+                    executionLabel[draft.executionType],
+                    draft.tags.length ? `${draft.tags.length} etiqueta${draft.tags.length === 1 ? "" : "s"}` : null,
+                    draft.sprintIds.length ? `${draft.sprintIds.length} sprint${draft.sprintIds.length === 1 ? "" : "s"}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+            </span>
+          </span>
+          <ChevronDown className={`size-4 shrink-0 text-muted-foreground transition-transform ${detailsOpen ? "rotate-180" : ""}`} />
+        </button>
+        {detailsOpen ? (
+          <div className="grid gap-4 border-t px-4 py-4">
+            <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+              <FormField label="Estado">
+                <EnumSelect
+                  value={draft.status}
+                  onChange={(status) => update({ status })}
+                  options={caseStatuses.map((item) => ({ value: item, label: caseStatusLabel[item] }))}
+                />
+              </FormField>
+              <FormField label="Prioridad">
+                <EnumSelect
+                  value={draft.priority}
+                  onChange={(priority) => update({ priority })}
+                  options={priorities.map((item) => ({ value: item, label: priorityLabel[item] }))}
+                />
+              </FormField>
+              <FormField label="Severidad">
+                <EnumSelect
+                  value={draft.severity}
+                  onChange={(severity) => update({ severity })}
+                  options={severities.map((item) => ({ value: item, label: severityLabel[item] }))}
+                />
+              </FormField>
+              <FormField label="Tipo">
+                <EnumSelect
+                  value={draft.kind}
+                  onChange={(kind) => update({ kind })}
+                  options={kinds.map((item) => ({ value: item, label: kindLabel[item] }))}
+                />
+              </FormField>
+              <FormField label="Ejecución" hint="Manual, automatizado o ambos. El tablero usa este dato para la cobertura.">
+                <EnumSelect
+                  value={draft.executionType}
+                  onChange={(executionType) => update({ executionType })}
+                  options={executionTypes.map((item) => ({ value: item, label: executionLabel[item] }))}
+                />
+              </FormField>
+            </div>
+
+            <FormField label="Sprints" hint="Un caso puede entrar en más de un sprint.">
+              {sprints.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Este proyecto no tiene sprints.{" "}
+                  <Link href={`/proyectos/${project.id}/sprints`} className="text-primary underline-offset-2 hover:underline">
+                    Crear un sprint
+                  </Link>
+                </p>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  {sprints.map((sprint) => {
+                    const checked = draft.sprintIds.includes(sprint.id)
+                    return (
+                      <label key={sprint.id} className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2">
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={(value) => {
+                            const on = value === true
+                            update({
+                              sprintIds: on
+                                ? [...draft.sprintIds, sprint.id]
+                                : draft.sprintIds.filter((id) => id !== sprint.id),
+                            })
+                          }}
+                        />
+                        <span>
+                          <span className="block text-sm">{sprint.name}</span>
+                          <span className="block text-xs text-muted-foreground">{sprint.goal}</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </FormField>
+
+            <FormField label="Etiquetas">
+              <div className="flex flex-wrap gap-2">
+                {draft.tags.map((tag) => (
+                  <Badge key={tag} variant="secondary" className="gap-1">
+                    {tag}
+                    <button
+                      type="button"
+                      className="text-muted-foreground"
+                      aria-label={`Quitar ${tag}`}
+                      onClick={() => update({ tags: draft.tags.filter((item) => item !== tag) })}
+                    >
+                      ×
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={tagDraft}
+                  list="case-tags"
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault()
+                      addTag()
+                    }
+                  }}
+                  placeholder="Agregar etiqueta y pulsar Enter"
+                  aria-label="Nueva etiqueta"
+                />
+                <Button type="button" variant="outline" onClick={addTag}>
+                  Agregar
+                </Button>
+              </div>
+              <datalist id="case-tags">
+                {knownTags.map((tag) => (
+                  <option key={tag} value={tag} />
+                ))}
+              </datalist>
+            </FormField>
+
+            <div className="grid gap-3 rounded-xl border border-border/80 bg-muted/35 p-4">
+              <h2 className="font-medium">Trazabilidad y automatización</h2>
+              <FormField label="Requisitos / historias" hint="IDs de Azure DevOps u otros requisitos del proyecto.">
+                <div className="grid gap-2">
+                  {projectRequirements.map((item) => (
+                    <label key={item.id} className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={draft.requirementIds.includes(item.id)}
+                        onCheckedChange={(value) =>
+                          update({
+                            requirementIds:
+                              value === true
+                                ? [...draft.requirementIds, item.id]
+                                : draft.requirementIds.filter((id) => id !== item.id),
+                          })
+                        }
+                      />
+                      <span>
+                        {item.key ? `${item.key} · ` : ""}
+                        {item.title}
+                      </span>
+                    </label>
+                  ))}
+                  {projectRequirements.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">Aún no hay requisitos registrados.</p>
+                  ) : null}
+                </div>
+              </FormField>
+              <FormField label="Estado de automatización">
+                <EnumSelect
+                  value={draft.automationStatus}
+                  onChange={(automationStatus) => update({ automationStatus })}
+                  options={[
+                    { value: "candidato", label: "Candidato" },
+                    { value: "planeado", label: "Planeado" },
+                    { value: "automatizado", label: "Automatizado" },
+                    { value: "no_aplica", label: "No aplica" },
+                  ]}
+                />
+              </FormField>
+              <FormField
+                label="Referencia de Playwright"
+                hint="Ruta o nombre del test en el repositorio; por ejemplo tests/checkout.spec.ts."
+              >
+                <Input
+                  value={draft.automationRef}
+                  onChange={(event) => update({ automationRef: event.target.value })}
+                  placeholder="tests/checkout.spec.ts"
+                />
+              </FormField>
+            </div>
+          </div>
+        ) : null}
+      </section>
 
       <div className="grid gap-2">
         <h2 className="text-sm font-medium">Adjuntos</h2>
