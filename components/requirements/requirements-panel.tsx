@@ -15,7 +15,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useWorkspace } from "@/components/use-workspace"
+import { syncAzureRequirements } from "@/lib/azure-sync"
+import { isAuthSessionError, isBackendReady } from "@/lib/backend-sync"
 import { parseDefectExternalRef, resolveDefectExternalHref } from "@/lib/defects"
+import { upsertWorkspaceEntities } from "@/lib/store"
 import { formatDateTime } from "@/lib/text"
 
 /** Same Azure/absolute rules as defects: never use a bare id or host-without-scheme as href. */
@@ -39,6 +42,7 @@ export function RequirementsPanel() {
   const [title, setTitle] = useState("")
   const [url, setUrl] = useState("")
   const [description, setDescription] = useState("")
+  const [syncing, setSyncing] = useState(false)
   if (!data || !project) return <MissingProject />
   const requirements = (data.requirements ?? []).filter((item) => item.projectId === project.id)
 
@@ -64,11 +68,38 @@ export function RequirementsPanel() {
     }
   }
 
+  async function syncFromAzure() {
+    if (!isBackendReady()) {
+      toast.error("El backend no está listo. Configura PAT y URL base en Configuración del proyecto.")
+      return
+    }
+    setSyncing(true)
+    try {
+      const result = await syncAzureRequirements(project!.id)
+      if (result.items?.length) upsertWorkspaceEntities({ requirements: result.items })
+      toast.success(
+        `Azure: ${result.imported} nuevos, ${result.updated} actualizados` +
+          (result.linkedCases || result.linkedDefects
+            ? ` · ${result.linkedCases} casos / ${result.linkedDefects} defectos con mismo ID`
+            : ""),
+      )
+    } catch (error) {
+      if (!isAuthSessionError(error)) reportError(error)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   return (
     <div className="mx-auto grid w-full min-w-0 max-w-screen-2xl gap-5 p-4 md:p-6">
       <PageHeader
         title="Requisitos"
-        description="Registra historias y requisitos y relaciónalos con casos. Los IDs y enlaces externos preparan la trazabilidad con Azure DevOps."
+        description="Registra historias y requisitos y relaciónalos con casos. Importa o actualiza desde Azure DevOps con la URL base y el PAT del proyecto."
+        actions={
+          <Button variant="outline" onClick={() => void syncFromAzure()} disabled={syncing}>
+            {syncing ? "Sincronizando…" : "Sincronizar Azure"}
+          </Button>
+        }
       />
       <section className="grid min-w-0 gap-4 rounded-2xl border border-border/80 bg-card p-4 shadow-lg shadow-slate-900/[0.035] sm:grid-cols-2 sm:p-5 lg:p-6">
         <FormField label="ID externo">

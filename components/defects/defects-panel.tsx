@@ -115,8 +115,12 @@ export function DefectsPanel() {
     setListError("")
     try {
       const body = await fetchProjectDefects(projectId, { page, pageSize, status })
-      setPageItems(body.items)
-      upsertWorkspaceEntities({ defects: body.items })
+      const items = body.items.map((item) => ({
+        ...item,
+        resolvedAt: item.resolvedAt ?? null,
+      }))
+      setPageItems(items)
+      upsertWorkspaceEntities({ defects: items })
       setTotal(body.total)
       setPageCount(body.pageCount)
       setSafePage(body.page)
@@ -146,6 +150,13 @@ export function DefectsPanel() {
 
   const members = data.members.filter((item) => item.projectId === project.id)
   const start = (safePage - 1) * pageSize
+  const editingDefect =
+    editingId == null
+      ? undefined
+      : pageItems.find((item) => item.id === editingId) ??
+        data.defects.find((item) => item.id === editingId)
+  const editingResolvedAt = editingDefect?.resolvedAt ?? null
+  const statusLocked = dialogMode === "edit" && editingDefect?.status === "resuelto"
 
   function patchForm(patch: Partial<typeof emptyForm>) {
     setForm((current) => ({ ...current, ...patch }))
@@ -175,6 +186,24 @@ export function DefectsPanel() {
 
   function refreshList() {
     setListRevision((value) => value + 1)
+  }
+
+  function applyReopen(defectId: string) {
+    store.reopenDefect(defectId, "abierto")
+    setPageItems((items) =>
+      items
+        .map((item) =>
+          item.id === defectId
+            ? { ...item, status: "abierto" as DefectStatus, resolvedAt: null }
+            : item,
+        )
+        .filter((item) => status === "todos" || item.status === status),
+    )
+    if (status !== "todos" && status !== "abierto") {
+      setTotal((value) => Math.max(0, value - 1))
+    }
+    if (editingId === defectId) patchForm({ status: "abierto" })
+    toast.success("Defecto reabierto")
   }
 
   function saveDefect() {
@@ -304,14 +333,30 @@ export function DefectsPanel() {
                         ? ` · ${caseCode(project.key, testCase.number, testCase.idPrefix, testCase.customId)}`
                         : ` · ${originLabel[defect.origin]}`}
                     </p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <SeverityBadge severity={defect.severity} />
                       <DefectStatusBadge status={defect.status} />
                       <PriorityMark priority={defect.priority} />
+                      {defect.status === "resuelto" && defect.resolvedAt ? (
+                        <span className="text-xs text-muted-foreground">
+                          Resuelto {formatDateTime(defect.resolvedAt)}
+                        </span>
+                      ) : null}
                     </div>
                   </button>
                   <DefectMenu
                     onEdit={() => openEdit(defect)}
+                    onReopen={
+                      defect.status === "resuelto"
+                        ? () => {
+                            try {
+                              applyReopen(defect.id)
+                            } catch (error) {
+                              toast.error(error instanceof Error ? error.message : "No se pudo reabrir")
+                            }
+                          }
+                        : undefined
+                    }
                     onDelete={() => {
                       store.deleteDefect(defect.id)
                       refreshList()
@@ -397,17 +442,51 @@ export function DefectsPanel() {
                         <SeverityBadge severity={defect.severity} />
                       </td>
                       <td className="px-3 py-2 align-top" onClick={(event) => event.stopPropagation()}>
-                        <EnumSelect
-                          ariaLabel={`Estado de ${defect.title}`}
-                          size="sm"
-                          className="w-[8.5rem]"
-                          value={defect.status}
-                          onChange={(next) => {
-                            store.updateDefect(defect.id, { status: next })
-                            toast.success("Defecto actualizado")
-                          }}
-                          options={defectStatuses.map((item) => ({ value: item, label: defectStatusLabel[item] }))}
-                        />
+                        {defect.status === "resuelto" ? (
+                          <div className="grid gap-0.5">
+                            <DefectStatusBadge status="resuelto" />
+                            {defect.resolvedAt ? (
+                              <span className="text-xs text-muted-foreground">
+                                {formatDateTime(defect.resolvedAt)}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <EnumSelect
+                            ariaLabel={`Estado de ${defect.title}`}
+                            size="sm"
+                            className="w-[8.5rem]"
+                            value={defect.status}
+                            onChange={(next) => {
+                              try {
+                                store.updateDefect(defect.id, { status: next })
+                                const resolvedAt =
+                                  next === "resuelto" ? new Date().toISOString() : defect.resolvedAt
+                                setPageItems((items) =>
+                                  items
+                                    .map((item) =>
+                                      item.id === defect.id
+                                        ? { ...item, status: next, resolvedAt }
+                                        : item,
+                                    )
+                                    .filter((item) => status === "todos" || item.status === status),
+                                )
+                                if (status !== "todos" && status !== next) {
+                                  setTotal((value) => Math.max(0, value - 1))
+                                }
+                                toast.success(
+                                  next === "resuelto" ? "Defecto marcado como resuelto" : "Defecto actualizado",
+                                )
+                              } catch (error) {
+                                toast.error(error instanceof Error ? error.message : "No se pudo actualizar")
+                              }
+                            }}
+                            options={defectStatuses.map((item) => ({
+                              value: item,
+                              label: defectStatusLabel[item],
+                            }))}
+                          />
+                        )}
                       </td>
                       <td className="px-3 py-2 align-top">
                         <PriorityMark priority={defect.priority} />
@@ -438,10 +517,23 @@ export function DefectsPanel() {
                       <td className="px-3 py-2 text-right align-top" onClick={(event) => event.stopPropagation()}>
                         <DefectMenu
                           onEdit={() => openEdit(defect)}
+                          onReopen={
+                            defect.status === "resuelto"
+                              ? () => {
+                                  try {
+                                    applyReopen(defect.id)
+                                  } catch (error) {
+                                    toast.error(
+                                      error instanceof Error ? error.message : "No se pudo reabrir",
+                                    )
+                                  }
+                                }
+                              : undefined
+                          }
                           onDelete={() => {
-                      store.deleteDefect(defect.id)
-                      refreshList()
-                    }}
+                            store.deleteDefect(defect.id)
+                            refreshList()
+                          }}
                         />
                       </td>
                     </tr>
@@ -559,13 +651,46 @@ export function DefectsPanel() {
                     options={priorities.map((item) => ({ value: item, label: priorityLabel[item] }))}
                   />
                 </FormField>
-                <FormField label="Estatus">
-                  <EnumSelect
-                    ariaLabel="Estatus"
-                    value={form.status}
-                    onChange={(next) => patchForm({ status: next })}
-                    options={defectStatuses.map((item) => ({ value: item, label: defectStatusLabel[item] }))}
-                  />
+                <FormField
+                  label="Estatus"
+                  hint={
+                    statusLocked
+                      ? editingResolvedAt
+                        ? `Resuelto el ${formatDateTime(editingResolvedAt)}. Usa Reabrir para cambiar el estatus.`
+                        : "Resuelto. Usa Reabrir para cambiar el estatus."
+                      : undefined
+                  }
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <EnumSelect
+                        ariaLabel="Estatus"
+                        value={form.status}
+                        onChange={(next) => patchForm({ status: next })}
+                        disabled={statusLocked}
+                        options={defectStatuses.map((item) => ({
+                          value: item,
+                          label: defectStatusLabel[item],
+                        }))}
+                      />
+                    </div>
+                    {statusLocked && editingId ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          try {
+                            applyReopen(editingId)
+                          } catch (error) {
+                            toast.error(error instanceof Error ? error.message : "No se pudo reabrir")
+                          }
+                        }}
+                      >
+                        Reabrir
+                      </Button>
+                    ) : null}
+                  </div>
                 </FormField>
                 <FormField label="Responsable">
                   <EnumSelect
@@ -655,7 +780,15 @@ export function DefectsPanel() {
   )
 }
 
-function DefectMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+function DefectMenu({
+  onEdit,
+  onReopen,
+  onDelete,
+}: {
+  onEdit: () => void
+  onReopen?: () => void
+  onDelete: () => void
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -665,6 +798,7 @@ function DefectMenu({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => 
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={onEdit}>Editar</DropdownMenuItem>
+        {onReopen ? <DropdownMenuItem onSelect={onReopen}>Reabrir</DropdownMenuItem> : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onSelect={onDelete}>
           Eliminar

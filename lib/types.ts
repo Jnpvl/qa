@@ -191,6 +191,8 @@ export interface Defect {
   status: DefectStatus
   externalUrl: string
   createdAt: string
+  /** ISO timestamp set when status first becomes `resuelto`; null otherwise. */
+  resolvedAt: string | null
 }
 
 export interface Member {

@@ -61,14 +61,22 @@ export async function createProjectDefect(projectId: string, item: Defect) {
   )
 }
 
-export async function updateProjectDefect(projectId: string, item: Defect) {
+export async function updateProjectDefect(
+  projectId: string,
+  item: Defect,
+  options?: { reopen?: boolean },
+) {
   if (!isBackendReady()) return null
   return queueResourceWrite((expectedRevision) =>
     authenticatedJson<WriteResult<Defect>>(
       projectPath(projectId, `/defects/${encodeURIComponent(item.id)}`),
       {
         method: "PATCH",
-        body: JSON.stringify({ item, expectedRevision }),
+        body: JSON.stringify({
+          item,
+          expectedRevision,
+          ...(options?.reopen ? { reopen: true } : {}),
+        }),
       },
     ),
   )

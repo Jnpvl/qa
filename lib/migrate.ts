@@ -181,6 +181,7 @@ function normalizeDefect(value: unknown): Defect | null {
     status: defectStatuses.has(text(item.status)) ? item.status! : "abierto",
     externalUrl: text(item.externalUrl),
     createdAt: text(item.createdAt) || new Date().toISOString(),
+    resolvedAt: text(item.resolvedAt) || null,
   }
 }
 

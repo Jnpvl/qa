@@ -123,10 +123,19 @@ function persistRunWrite(projectId: string, runId: string, mode: "create" | "upd
   void (mode === "create" ? createProjectRun(projectId, item) : updateProjectRun(projectId, item))
 }
 
-function persistDefectWrite(projectId: string, defectId: string, mode: "create" | "update") {
+function persistDefectWrite(
+  projectId: string,
+  defectId: string,
+  mode: "create" | "update",
+  options?: { reopen?: boolean },
+) {
   const item = snapshot?.defects.find((row) => row.id === defectId)
   if (!item) return
-  void (mode === "create" ? createProjectDefect(projectId, item) : updateProjectDefect(projectId, item))
+  void (
+    mode === "create"
+      ? createProjectDefect(projectId, item)
+      : updateProjectDefect(projectId, item, options)
+  )
 }
 
 export function replaceWorkspaceFromBackend(raw: unknown) {
@@ -187,6 +196,7 @@ export function upsertWorkspaceEntities(input: {
   cases?: TestCase[]
   runs?: TestRun[]
   defects?: Defect[]
+  requirements?: import("@/lib/types").Requirement[]
 }) {
   if (!snapshot) return
   const next = structuredClone(snapshot)
@@ -204,6 +214,11 @@ export function upsertWorkspaceEntities(input: {
     const byId = new Map(next.defects.map((item) => [item.id, item]))
     for (const item of input.defects) byId.set(item.id, item)
     next.defects = [...byId.values()]
+  }
+  if (input.requirements?.length) {
+    const byId = new Map(next.requirements.map((item) => [item.id, item]))
+    for (const item of input.requirements) byId.set(item.id, item)
+    next.requirements = [...byId.values()]
   }
   snapshot = next
   emit()
@@ -1334,6 +1349,7 @@ const actions = {
       status: input.status ?? "abierto",
       externalUrl: input.externalUrl.trim(),
       createdAt: new Date().toISOString(),
+      resolvedAt: (input.status ?? "abierto") === "resuelto" ? new Date().toISOString() : null,
     }
     updateLocal((draft) => {
       draft.defects.push(defect)
@@ -1395,10 +1411,37 @@ const actions = {
       if (patch.environment !== undefined) defect.environment = patch.environment.trim()
       if (patch.build !== undefined) defect.build = patch.build.trim()
       if (patch.externalId !== undefined) defect.externalId = patch.externalId.trim()
-      if (patch.status) defect.status = patch.status
       if (patch.externalUrl !== undefined) defect.externalUrl = patch.externalUrl.trim()
+      if (patch.status) {
+        if (defect.status === "resuelto" && patch.status !== "resuelto") {
+          throw new Error("Un defecto resuelto no puede cambiar de estatus.")
+        }
+        if (defect.status !== "resuelto" && patch.status === "resuelto") {
+          defect.status = "resuelto"
+          defect.resolvedAt = new Date().toISOString()
+        } else {
+          defect.status = patch.status
+        }
+      }
     })
     persistDefectWrite(existing.projectId, id, "update")
+  },
+  reopenDefect(id: string, status: DefectStatus = "abierto") {
+    const existing = current().defects.find((item) => item.id === id)
+    if (!existing) return
+    if (existing.status !== "resuelto") {
+      throw new Error("Solo se puede reabrir un defecto resuelto.")
+    }
+    if (status === "resuelto") {
+      throw new Error("Elige un estatus distinto de resuelto al reabrir.")
+    }
+    updateLocal((draft) => {
+      const defect = draft.defects.find((item) => item.id === id)
+      if (!defect) return
+      defect.status = status
+      defect.resolvedAt = null
+    })
+    persistDefectWrite(existing.projectId, id, "update", { reopen: true })
   },
   deleteDefect(id: string) {
     let projectId = ""

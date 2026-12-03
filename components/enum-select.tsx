@@ -17,6 +17,7 @@ export function EnumSelect<T extends string>({
   ariaLabel,
   invalid,
   describedBy,
+  disabled,
 }: {
   value: T
   onChange: (value: T) => void
@@ -27,9 +28,10 @@ export function EnumSelect<T extends string>({
   ariaLabel?: string
   invalid?: boolean
   describedBy?: string
+  disabled?: boolean
 }) {
   return (
-    <Select value={value} onValueChange={(next) => onChange(next as T)}>
+    <Select value={value} onValueChange={(next) => onChange(next as T)} disabled={disabled}>
       <SelectTrigger
         id={id}
         size={size}
@@ -37,6 +39,7 @@ export function EnumSelect<T extends string>({
         aria-label={ariaLabel}
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
+        disabled={disabled}
       >
         <SelectValue />
       </SelectTrigger>

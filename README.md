@@ -28,7 +28,7 @@ El espacio inicia vacío. Los proyectos, casos, corridas y defectos que crees se
 
 ## Límites actuales del flujo
 
-Los requisitos y defectos pueden guardar referencias a Azure DevOps, pero no existe sincronización con Azure ni notificaciones de Teams todavía. Los vínculos a Playwright son referencias documentales; no generan código ni importan resultados de CI. Las corridas nuevas congelan el contenido del caso.
+Los requisitos se pueden importar/actualizar desde Azure DevOps (URL base + PAT en Configuración). Las notificaciones de Teams todavía no existen. Los vínculos a Playwright son referencias documentales; no generan código ni importan resultados de CI. Las corridas nuevas congelan el contenido del caso.
 
 ## Flujo de automatización Playwright
 
@@ -91,8 +91,14 @@ El backend NestJS está en `../qa-api`. Su contrato actual está versionado bajo
 
 Los ítems de Defectos del Sprint 17 Matco V2 (severidad, estatus al crear, saltos de línea, ID propio, enlace Azure con URL base por proyecto, campos del formulario) ya quedaron cubiertos en la app.
 
+### Azure DevOps (requisitos)
+
+En **Configuración del proyecto** guarda la URL base (`https://dev.azure.com/{org}/{proyecto}`) y un PAT. El PAT se cifra en el servidor y no se vuelve a mostrar. Desde Configuración o **Requisitos → Sincronizar Azure** se importan/actualizan User Story / PBI / Requirement / Feature / Epic (y equivalentes en español) como requisitos (`key` = id del work item). Casos ya vinculados por `requirementIds` y defectos con el mismo `externalId` se reportan como coincidencias; la sync de bugs/casos completos queda fuera de este primer corte.
+
+**Alcance del PAT:** `Work Items → Read` (`vso.work`). Debe poder leer el proyecto de la URL base. No hace falta Code/Build/Graph para esta sync.
+
 Queda pendiente a nivel de plataforma (no de ese sprint):
 
-- **Sincronización Azure / Teams.** Los requisitos y defectos pueden guardar referencias a Azure DevOps, pero aún no hay sync ni notificaciones de Teams.
+- **Teams / sync Azure ampliada.** Notificaciones de Teams y sync de bugs/tareas hacia defectos o casos.
 - **Playwright CI.** Los vínculos a Playwright son documentales; no generan código ni importan resultados de CI (sigue por archivos).
-- **Normalización del workspace.** Antes de edición concurrente fina, conviene pasar el JSON por organización a tablas y operaciones por recurso. Ya hay un primer endpoint paginado de defectos (`GET /api/v1/projects/:projectId/defects`); falta casos y el resto de colecciones.
+- **Normalización del workspace.** Antes de edición concurrente fina, conviene pasar el JSON por organización a tablas y operaciones por recurso. Ya hay endpoints paginados de defectos y casos; falta el resto de colecciones.
