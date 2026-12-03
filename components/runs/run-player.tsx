@@ -2,11 +2,17 @@
 
 import Link from "next/link"
 import { useEffect, useRef, useState, type ReactNode } from "react"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
+import { LoaderCircle } from "lucide-react"
 import { toast } from "sonner"
+import { useAuth } from "@/components/auth/auth-provider"
 import { PageHeader, reportError } from "@/components/bits"
 import { EnumSelect } from "@/components/enum-select"
 import { MissingProject } from "@/components/missing-project"
+import { assigneeSelectOptions, projectAssigneePeople } from "@/lib/assignees"
+import { isAuthSessionError } from "@/lib/backend-sync"
+import { fetchProjectRun } from "@/lib/project-lists"
+import { upsertWorkspaceEntities } from "@/lib/store"
 import { ResultBadge } from "@/components/status-pills"
 import { Progress } from "@/components/ui/progress"
 import {
@@ -25,6 +31,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { formatBytes, readAttachment } from "@/lib/attachments"
 import { FilePicker } from "@/components/file-picker"
+import { parseDefectExternalRef, resolveDefectExternalHref } from "@/lib/defects"
 import { defectStatusLabel, priorities, priorityLabel, resultLabel, severities, severityLabel } from "@/lib/labels"
 import { runStats } from "@/lib/metrics"
 import { product } from "@/lib/product"
@@ -127,6 +134,9 @@ function nextPendingId(
 
 export function RunPlayer() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const resumeRequested = searchParams.get("reanudar") === "1"
+  const auth = useAuth()
   const runId = useRouteParam("runId") ?? ""
   const { store, data, project } = useWorkspace()
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -148,12 +158,81 @@ export function RunPlayer() {
   const [rerunEnvironmentChoice, setRerunEnvironmentChoice] = useState<EnvironmentChoice>("none")
   const [rerunCustomEnvironment, setRerunCustomEnvironment] = useState("")
   const [rerunBuild, setRerunBuild] = useState("")
-  const run = data?.runs.find((item) => item.id === runId && item.projectId === project?.id)
+  const [hydratingRun, setHydratingRun] = useState(false)
+  const [resumeHandled, setResumeHandled] = useState(false)
+  // Prefer ids / booleans over project|run object identity — upsertWorkspaceEntities
+  // structuredClone+emit would otherwise retrigger hydrate after every shell merge.
+  const projectId = project?.id
+  const run = data?.runs.find((item) => item.id === runId && item.projectId === projectId)
+  const hasRun = Boolean(run)
+
+  useEffect(() => {
+    if (!projectId || !runId || hasRun) return
+    let active = true
+    setHydratingRun(true)
+    void fetchProjectRun(projectId, runId)
+      .then((body) => {
+        if (!active) return
+        upsertWorkspaceEntities({ runs: [body.item] })
+      })
+      .catch((cause) => {
+        if (!active || isAuthSessionError(cause)) return
+      })
+      .finally(() => {
+        if (active) setHydratingRun(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [projectId, runId, hasRun])
+
+  const runStatus = run?.status
+  const runProjectId = run?.projectId
+  useEffect(() => {
+    if (!runId || !runProjectId || !resumeRequested || resumeHandled) return
+    if (runStatus === "cerrada") {
+      store.reopenRun(runId)
+      toast.success("Corrida reanudada")
+    }
+    setStatusFilter("pendiente")
+    setResumeHandled(true)
+    router.replace(`/proyectos/${runProjectId}/corridas/${runId}`)
+  }, [resumeHandled, resumeRequested, router, runId, runProjectId, runStatus, store])
+
   const allOrdered = run && data
     ? run.results.map((result) => {
         const source = data.cases.find((item) => item.id === result.caseId)
         const frozen = result.caseSnapshot
-        return source && frozen ? { ...source, ...frozen, steps: frozen.steps } : source
+        if (source && frozen) return { ...source, ...frozen, steps: frozen.steps }
+        if (source) return source
+        // Shell mode may omit cases; the run snapshot is enough to keep executing.
+        if (frozen) {
+          return {
+            id: result.caseId,
+            projectId: run.projectId,
+            suiteId: "",
+            number: frozen.number,
+            idPrefix: frozen.idPrefix,
+            customId: frozen.customId,
+            title: frozen.title,
+            preconditions: frozen.preconditions,
+            steps: frozen.steps,
+            priority: frozen.priority,
+            severity: frozen.severity,
+            kind: frozen.kind,
+            executionType: frozen.executionType,
+            requirementIds: frozen.requirementIds ?? [],
+            tags: [],
+            status: "activo" as const,
+            sprintIds: [],
+            automationStatus: "candidato" as const,
+            automationRef: "",
+            attachments: [],
+            changes: [],
+            updatedAt: run.createdAt,
+          } satisfies TestCase
+        }
+        return null
       }).filter((item): item is TestCase => Boolean(item))
     : []
   const ordered = allOrdered.filter((item) => {
@@ -183,10 +262,11 @@ export function RunPlayer() {
     setComment(activeResult?.comment ?? "")
   }
 
+  const runName = run?.name
   useEffect(() => {
-    if (!project || !run) return
-    document.title = `${run.name} · ${product.name}`
-  }, [project, run])
+    if (!runName) return
+    document.title = `${runName} · ${product.name}`
+  }, [runName])
 
   useEffect(() => {
     if (!active) return
@@ -274,6 +354,14 @@ export function RunPlayer() {
 
   if (!data || !project) return <MissingProject />
   if (!run) {
+    if (hydratingRun) {
+      return (
+        <div className="grid place-items-center gap-3 p-10 text-sm text-muted-foreground">
+          <LoaderCircle className="size-6 animate-spin text-primary" />
+          Cargando corrida…
+        </div>
+      )
+    }
     return (
       <div className="p-4 md:p-6">
         <PageHeader title="No encontramos esta corrida" />
@@ -289,7 +377,35 @@ export function RunPlayer() {
   const stats = runStats(run)
   const closed = run.status === "cerrada"
   const sprint = data.sprints.find((item) => item.id === run.sprintId)
+  const assigneePeople = projectAssigneePeople(data.members, project.id, auth.user)
   const configuredEnvironmentOptions = environmentOptions(activeProject)
+
+  function assignRunTo(value: string) {
+    const nextId = value === "ninguno" ? null : value
+    if (nextId && auth.user && nextId === auth.user.id) {
+      store.ensureMember({
+        id: auth.user.id,
+        projectId: activeProject.id,
+        name: auth.user.name,
+        role: auth.user.role,
+      })
+    }
+    store.updateRunMeta(activeRun.id, { assigneeId: nextId })
+  }
+
+  function assignCaseTo(value: string) {
+    if (!active) return
+    const nextId = value === "ninguno" ? null : value
+    if (nextId && auth.user && nextId === auth.user.id) {
+      store.ensureMember({
+        id: auth.user.id,
+        projectId: activeProject.id,
+        name: auth.user.name,
+        role: auth.user.role,
+      })
+    }
+    store.setRunResult(activeRun.id, active.id, { assigneeId: nextId })
+  }
   const currentEnvironmentDraft = runEnvironmentDraft?.runId === activeRun.id ? runEnvironmentDraft : null
   const runEnvironmentChoice = currentEnvironmentDraft?.choice ?? environmentChoiceFor(activeProject, activeRun.environment)
   const runCustomEnvironment = currentEnvironmentDraft?.customValue ?? (runEnvironmentChoice === "custom" ? activeRun.environment : "")
@@ -383,10 +499,11 @@ export function RunPlayer() {
                 variant="outline"
                 onClick={() => {
                   store.reopenRun(run.id)
-                  toast.success("Corrida reabierta")
+                  setStatusFilter(stats.pending > 0 ? "pendiente" : "todos")
+                  toast.success(run.closeType === "parcial" ? "Corrida reanudada" : "Corrida reabierta")
                 }}
               >
-                Reabrir
+                {run.closeType === "parcial" ? "Reanudar" : "Reabrir"}
               </Button>
             ) : (
               <Button onClick={() => setCloseOpen(true)}>Cerrar corrida</Button>
@@ -406,12 +523,19 @@ export function RunPlayer() {
         <Progress className="mt-3 h-2" value={stats.percent} aria-label="Avance de la corrida" />
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <FormLike label="Responsable">
-            <EnumSelect
-              ariaLabel="Responsable de la corrida"
-              value={run.assigneeId ?? "ninguno"}
-              onChange={(value) => store.updateRunMeta(run.id, { assigneeId: value === "ninguno" ? null : value })}
-              options={memberOptions(data.members.filter((item) => item.projectId === project.id))}
-            />
+            <div className="grid gap-2">
+              <EnumSelect
+                ariaLabel="Responsable de la corrida"
+                value={run.assigneeId ?? "ninguno"}
+                onChange={assignRunTo}
+                options={assigneeSelectOptions(assigneePeople, "Sin responsable", auth.user?.id)}
+              />
+              {auth.user && run.assigneeId !== auth.user.id ? (
+                <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => assignRunTo(auth.user!.id)}>
+                  Asignarme
+                </Button>
+              ) : null}
+            </div>
           </FormLike>
           <FormLike label="Entorno">
             {closed ? (
@@ -481,7 +605,14 @@ export function RunPlayer() {
               ariaLabel="Filtrar por responsable"
               value={assigneeFilter}
               onChange={setAssigneeFilter}
-              options={memberOptions(data.members.filter((item) => item.projectId === project.id), "Responsable")}
+              options={[
+                { value: "todos", label: "Responsable" },
+                { value: "ninguno", label: "Sin responsable" },
+                ...assigneePeople.map((item) => ({
+                  value: item.id,
+                  label: auth.user?.id === item.id ? `Yo · ${item.name}` : item.role ? `${item.name} · ${item.role}` : item.name,
+                })),
+              ]}
             />
           </div>
           <div className="w-full min-w-0 sm:w-36">
@@ -511,6 +642,22 @@ export function RunPlayer() {
       <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className={cn("rounded-xl border bg-card", !showList && "max-lg:hidden")}>
           <ul className="max-h-[70dvh] overflow-y-auto">
+            {ordered.length === 0 ? (
+              <li className="px-3 py-4 text-sm text-muted-foreground">
+                Ningún caso con estos filtros.{" "}
+                <button
+                  type="button"
+                  className="text-primary underline-offset-2 hover:underline"
+                  onClick={() => {
+                    setStatusFilter("todos")
+                    setAssigneeFilter("todos")
+                    setPriorityFilter("todas")
+                  }}
+                >
+                  Ver todos
+                </button>
+              </li>
+            ) : null}
             {ordered.map((item) => {
               const result = run.results.find((entry) => entry.caseId === item.id)
               const current = item.id === active?.id
@@ -642,14 +789,19 @@ export function RunPlayer() {
             ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <FormLike label="Responsable del caso">
-                <EnumSelect
-                  ariaLabel="Responsable del caso"
-                  value={activeResult.assigneeId ?? "ninguno"}
-                  onChange={(value) =>
-                    store.setRunResult(run.id, active.id, { assigneeId: value === "ninguno" ? null : value })
-                  }
-                  options={memberOptions(data.members.filter((item) => item.projectId === project.id))}
-                />
+                <div className="grid gap-2">
+                  <EnumSelect
+                    ariaLabel="Responsable del caso"
+                    value={activeResult.assigneeId ?? "ninguno"}
+                    onChange={assignCaseTo}
+                    options={assigneeSelectOptions(assigneePeople, "Sin responsable", auth.user?.id)}
+                  />
+                  {!closed && auth.user && activeResult.assigneeId !== auth.user.id ? (
+                    <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => assignCaseTo(auth.user!.id)}>
+                      Asignarme
+                    </Button>
+                  ) : null}
+                </div>
               </FormLike>
               <FormLike label="Minutos">
                 <Input
@@ -704,6 +856,7 @@ export function RunPlayer() {
               <DefectLinks
                 defects={data.defects.filter((item) => item.caseId === active.id && item.runId === run.id)}
                 projectId={project.id}
+                azureBaseUrl={project.azureBaseUrl}
                 onCreate={() => setDefectOpen(true)}
                 onConfirm={() => setConfirmDefect(true)}
               />
@@ -872,11 +1025,13 @@ export function RunPlayer() {
 function DefectLinks({
   defects,
   projectId,
+  azureBaseUrl,
   onCreate,
   onConfirm,
 }: {
-  defects: { id: string; title: string; externalUrl: string }[]
+  defects: { id: string; title: string; externalUrl: string; externalId?: string }[]
   projectId: string
+  azureBaseUrl?: string
   onCreate: () => void
   onConfirm: () => void
 }) {
@@ -889,15 +1044,19 @@ function DefectLinks({
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {defects.map((defect) => (
+      {defects.map((defect) => {
+        const externalHref = resolveDefectExternalHref(defect.externalUrl, defect.externalId, azureBaseUrl)
+        return (
         <Link
           key={defect.id}
-          href={defect.externalUrl || `/proyectos/${projectId}/defectos`}
+          href={externalHref || `/proyectos/${projectId}/defectos`}
           className="inline-flex max-w-full items-center rounded-full border bg-card px-2 py-1 text-xs underline-offset-2 hover:underline"
+          {...(externalHref ? { target: "_blank", rel: "noreferrer" } : {})}
         >
           <span className="truncate">{defect.title}</span>
         </Link>
-      ))}
+        )
+      })}
       <Button asChild type="button" variant="outline" size="sm">
         <Link href={`/proyectos/${projectId}/defectos`}>Ver defecto</Link>
       </Button>
@@ -906,13 +1065,6 @@ function DefectLinks({
       </Button>
     </div>
   )
-}
-
-function memberOptions(members: { id: string; name: string; role: string }[], allLabel = "Sin responsable") {
-  return [
-    { value: "ninguno", label: allLabel },
-    ...members.map((item) => ({ value: item.id, label: item.role ? `${item.name} · ${item.role}` : item.name })),
-  ]
 }
 
 function FormLike({ label, children }: { label: string; children: ReactNode }) {
@@ -935,7 +1087,7 @@ function DefectDialog({
   title: string
   severity: Severity
   onOpenChange: (open: boolean) => void
-  onCreate: (input: { title: string; severity: Severity; externalUrl: string }) => void
+  onCreate: (input: { title: string; severity: Severity; externalUrl: string; externalId?: string }) => void
 }) {
   const [value, setValue] = useState(title)
   const [level, setLevel] = useState(severity)
@@ -966,8 +1118,8 @@ function DefectDialog({
             options={severities.map((item) => ({ value: item, label: severityLabel[item] }))}
           />
           <Input
-            aria-label="Enlace externo"
-            placeholder="https://github.com/... o Jira"
+            aria-label="Enlace o ID de Azure"
+            placeholder="URL completa o número de work item"
             value={url}
             onChange={(event) => setUrl(event.target.value)}
           />
@@ -980,7 +1132,8 @@ function DefectDialog({
               event.preventDefault()
               try {
                 if (!value.trim()) throw new Error("Escribe el título del defecto.")
-                onCreate({ title: value, severity: level, externalUrl: url })
+                const external = parseDefectExternalRef(url)
+                onCreate({ title: value, severity: level, externalUrl: external.externalUrl, externalId: external.externalId })
               } catch (error) {
                 reportError(error)
               }

@@ -7,6 +7,7 @@ import { AppShell } from "@/components/shell/app-shell"
 import { AppSkeleton } from "@/components/bits"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
+import { ModuleRefreshProvider } from "@/lib/module-refresh"
 import { StoreProvider } from "@/lib/store"
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -15,7 +16,11 @@ export function Providers({ children }: { children: ReactNode }) {
       <TooltipProvider>
         <StoreProvider>
           <Suspense fallback={<AppSkeleton />}>
-            <WorkspaceGate><AppShell>{children}</AppShell></WorkspaceGate>
+            <WorkspaceGate>
+              <ModuleRefreshProvider>
+                <AppShell>{children}</AppShell>
+              </ModuleRefreshProvider>
+            </WorkspaceGate>
           </Suspense>
           <Toaster position="top-right" />
         </StoreProvider>

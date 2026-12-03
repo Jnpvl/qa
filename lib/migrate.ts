@@ -158,9 +158,11 @@ function normalizeDefect(value: unknown): Defect | null {
   if (!value || typeof value !== "object") return null
   const item = value as Partial<Defect>
   if (!item.id || !item.projectId || !item.title) return null
+  const number = Number(item.number)
   return {
     id: text(item.id),
     projectId: text(item.projectId),
+    number: Number.isFinite(number) && number > 0 ? Math.floor(number) : 0,
     caseId: item.caseId ? text(item.caseId) : null,
     runId: item.runId ? text(item.runId) : null,
     title: text(item.title),
@@ -182,6 +184,37 @@ function normalizeDefect(value: unknown): Defect | null {
   }
 }
 
+/** Assign PREFIX-style sequential numbers to legacy defects missing `number`. */
+export function ensureDefectNumbers(defects: Defect[]): Defect[] {
+  const byProject = new Map<string, Defect[]>()
+  for (const defect of defects) {
+    const list = byProject.get(defect.projectId) ?? []
+    list.push(defect)
+    byProject.set(defect.projectId, list)
+  }
+  const nextById = new Map<string, number>()
+  for (const list of byProject.values()) {
+    const ordered = [...list].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    )
+    let next = 1
+    for (const defect of ordered) {
+      if (defect.number > 0) next = Math.max(next, defect.number + 1)
+    }
+    for (const defect of ordered) {
+      if (defect.number > 0) nextById.set(defect.id, defect.number)
+      else {
+        nextById.set(defect.id, next)
+        next += 1
+      }
+    }
+  }
+  return defects.map((defect) => ({
+    ...defect,
+    number: nextById.get(defect.id) ?? defect.number,
+  }))
+}
+
 function normalizeMember(value: unknown): Member | null {
   if (!value || typeof value !== "object") return null
   const item = value as Partial<Member>
@@ -194,12 +227,59 @@ function normalizeMember(value: unknown): Member | null {
   }
 }
 
+function normalizeCounts(raw: unknown): DemoState["counts"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const data = raw as { byProject?: unknown; bySuite?: unknown; bySprint?: unknown }
+  const byProject: NonNullable<DemoState["counts"]>["byProject"] = {}
+  if (data.byProject && typeof data.byProject === "object") {
+    for (const [projectId, value] of Object.entries(data.byProject as Record<string, Record<string, unknown>>)) {
+      byProject[projectId] = {
+        cases: Number(value?.cases) || 0,
+        runs: Number(value?.runs) || 0,
+        openRuns: Number(value?.openRuns) || 0,
+        defects: Number(value?.defects) || 0,
+        suites: Number(value?.suites) || 0,
+        plans: Number(value?.plans) || 0,
+        requirements: Number(value?.requirements) || 0,
+        maxCaseNumber: Number(value?.maxCaseNumber) || 0,
+        maxDefectNumber: Number(value?.maxDefectNumber) || 0,
+      }
+    }
+  }
+  const bySuite: Record<string, number> = {}
+  if (data.bySuite && typeof data.bySuite === "object") {
+    for (const [suiteId, value] of Object.entries(data.bySuite as Record<string, unknown>)) {
+      bySuite[suiteId] = Number(value) || 0
+    }
+  }
+  const bySprint: NonNullable<DemoState["counts"]>["bySprint"] = {}
+  if (data.bySprint && typeof data.bySprint === "object") {
+    for (const [sprintId, value] of Object.entries(data.bySprint as Record<string, Record<string, unknown>>)) {
+      bySprint[sprintId] = {
+        cases: Number(value?.cases) || 0,
+        runs: Number(value?.runs) || 0,
+      }
+    }
+  }
+  return { byProject, bySuite, bySprint }
+}
+
+function normalizeDeleted(raw: unknown): DemoState["deleted"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const data = raw as Record<string, unknown>
+  return {
+    cases: asArray<string>(data.cases).map(String).filter(Boolean),
+    runs: asArray<string>(data.runs).map(String).filter(Boolean),
+    defects: asArray<string>(data.defects).map(String).filter(Boolean),
+  }
+}
+
 export function migrate(raw: unknown): DemoState | null {
   if (!raw || typeof raw !== "object") return null
   const data = raw as Record<string, unknown>
-  if (!Array.isArray(data.projects) || !Array.isArray(data.cases) || !Array.isArray(data.suites)) {
-    return null
-  }
+  const shell = data.shell === true
+  if (!Array.isArray(data.projects) || !Array.isArray(data.suites)) return null
+  if (!shell && !Array.isArray(data.cases)) return null
   const suites = asArray<Partial<Suite>>(data.suites)
     .filter((item): item is Partial<Suite> & { id: string; projectId: string; name: string } => Boolean(item?.id && item.projectId && item.name))
     .map((item) => ({
@@ -211,12 +291,13 @@ export function migrate(raw: unknown): DemoState | null {
       order: typeof item.order === "number" ? item.order : 0,
       idPrefix: text(item.idPrefix).trim().toUpperCase() || undefined,
     }))
-  const cases = data.cases.map(normalizeCase).filter((item): item is TestCase => Boolean(item)).map((item) => ({
+  const caseRows = Array.isArray(data.cases) ? data.cases : []
+  const cases = caseRows.map(normalizeCase).filter((item): item is TestCase => Boolean(item)).map((item) => ({
     ...item,
     idPrefix: item.idPrefix || (suites.some((suite) => suite.id === item.suiteId) ? effectiveSuitePrefix(suites, item.suiteId) : undefined),
   }))
   const projects = (data.projects as Project[]).map((project) => {
-    const legacy = project as Project & { environments?: Partial<Project["environments"]> }
+    const legacy = project as Project & { environments?: Partial<Project["environments"]>; azureBaseUrl?: string }
     return {
       ...project,
       environments: {
@@ -224,9 +305,21 @@ export function migrate(raw: unknown): DemoState | null {
         stage: text(legacy.environments?.stage),
         production: text(legacy.environments?.production),
       },
+      azureBaseUrl: text(legacy.azureBaseUrl).trim() || undefined,
       sample: project.sample === true || project.id === "prj_tienda",
     }
   })
+  const defects = ensureDefectNumbers(
+    asArray(data.defects).map(normalizeDefect).filter((item): item is Defect => Boolean(item)),
+  )
+  const counts = normalizeCounts(data.counts)
+  if (counts) {
+    for (const defect of defects) {
+      const row = counts.byProject[defect.projectId]
+      if (!row) continue
+      row.maxDefectNumber = Math.max(row.maxDefectNumber, defect.number)
+    }
+  }
   return {
     version: 3,
     projects,
@@ -235,11 +328,14 @@ export function migrate(raw: unknown): DemoState | null {
     cases,
     runs: asArray(data.runs).map(normalizeRun).filter((item): item is TestRun => Boolean(item)),
     plans: asArray(data.plans).map(normalizePlan).filter((item): item is Plan => Boolean(item)),
-    defects: asArray(data.defects).map(normalizeDefect).filter((item): item is Defect => Boolean(item)),
+    defects,
     members: asArray(data.members).map(normalizeMember).filter((item): item is Member => Boolean(item)),
     requirements: asArray<Partial<Requirement>>(data.requirements).filter((item): item is Partial<Requirement> & { id: string; projectId: string; title: string } => Boolean(item?.id && item.projectId && item.title)).map((item) => ({ id: text(item.id), projectId: text(item.projectId), key: text(item.key), title: text(item.title), description: text(item.description), externalUrl: text(item.externalUrl), status: ["propuesto", "activo", "completado", "cancelado"].includes(text(item.status)) ? item.status as Requirement["status"] : "activo", createdAt: text(item.createdAt) || new Date().toISOString() })),
     autoAdvance: typeof data.autoAdvance === "boolean" ? data.autoAdvance : true,
     initialized: data.initialized === false ? false : true,
+    shell,
+    counts,
+    deleted: normalizeDeleted(data.deleted),
   }
 }
 
@@ -257,5 +353,8 @@ export function emptyWorkspace(): DemoState {
     requirements: [],
     autoAdvance: true,
     initialized: false,
-  }
+    shell: true,
+    counts: { byProject: {}, bySuite: {}, bySprint: {} },
+    deleted: { cases: [], runs: [], defects: [] },
+  } satisfies DemoState
 }

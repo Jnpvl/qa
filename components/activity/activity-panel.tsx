@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Clock3, LoaderCircle } from "lucide-react"
-import { useAuth } from "@/components/auth/auth-provider"
 import { EmptyState, PageHeader } from "@/components/bits"
 import { useStore } from "@/lib/store"
 import { Button } from "@/components/ui/button"
-import { apiBase } from "@/lib/api-url"
+import { authenticatedJson, isAuthSessionError } from "@/lib/backend-sync"
+import { useRefetchOnModuleEntry } from "@/lib/module-refresh"
 
 type ActivityEvent = {
   id: string
@@ -21,7 +21,6 @@ type ActivityEvent = {
 }
 
 export function ActivityPanel() {
-  const auth = useAuth()
   const store = useStore()
   const [events, setEvents] = useState<ActivityEvent[]>([])
   const [loading, setLoading] = useState(true)
@@ -32,22 +31,18 @@ export function ActivityPanel() {
     setLoading(true)
     setError("")
     try {
-      const token = await auth.getAccessToken()
-      const response = await fetch(`${apiBase}/api/v1/activity`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" })
-      const body = await response.json().catch(() => ({})) as ActivityEvent[] | { message?: string | string[] }
-      if (!response.ok) {
-        const message = (body as { message?: string | string[] }).message
-        throw new Error(Array.isArray(message) ? message[0] : message || "No se pudo cargar la bitácora.")
-      }
-      setEvents(body as ActivityEvent[])
+      const body = await authenticatedJson<ActivityEvent[]>("/api/v1/activity")
+      setEvents(body)
     } catch (cause) {
+      if (isAuthSessionError(cause)) return
       setError(cause instanceof Error ? cause.message : "No se pudo cargar la bitácora.")
     } finally {
       setLoading(false)
     }
-  }, [auth.getAccessToken])
+  }, [])
 
   useEffect(() => { void load() }, [load])
+  useRefetchOnModuleEntry("actividad", load)
 
   const visibleEvents = useMemo(() => projectFilter === "all" ? events : events.filter((item) => item.projectId === projectFilter), [events, projectFilter])
   const projects = store.data?.projects ?? []

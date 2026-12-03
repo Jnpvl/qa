@@ -7,6 +7,11 @@ export function caseCode(key: string, number: number, idPrefix?: string, customI
   return `${idPrefix?.trim() || key}-${String(number).padStart(3, "0")}`
 }
 
+/** Human defect id in the same PREFIX-001 style as cases (internal id stays createId). */
+export function defectCode(key: string, number: number) {
+  return `${key}-${String(Math.max(0, number)).padStart(3, "0")}`
+}
+
 export function suggestKey(name: string) {
   const clean = name
     .normalize("NFD")

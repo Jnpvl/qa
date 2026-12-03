@@ -1,8 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useRouter } from "next/navigation"
+import { LoaderCircle } from "lucide-react"
+import { isAuthSessionError } from "@/lib/backend-sync"
+import { setModuleEditorDirty } from "@/lib/module-refresh"
+import { fetchProjectCase } from "@/lib/project-lists"
+import { upsertWorkspaceEntities } from "@/lib/store"
 import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { FormField, PageHeader, reportError } from "@/components/bits"
@@ -41,7 +46,8 @@ import { flattenSuites } from "@/lib/suites"
 import { publishSuitePanelWidth } from "@/lib/suite-panel-layout"
 import { formatBytes, readAttachment } from "@/lib/attachments"
 import { FilePicker } from "@/components/file-picker"
-import { caseCode, createId, formatDateTime, normalize } from "@/lib/text"
+import { resolveDefectExternalHref } from "@/lib/defects"
+import { caseCode, createId, defectCode, formatDateTime, normalize } from "@/lib/text"
 import { defectStatusLabel } from "@/lib/labels"
 import { ResultBadge } from "@/components/status-pills"
 import { useRouteParam, useWorkspace } from "@/components/use-workspace"
@@ -113,11 +119,35 @@ export function CaseEditor() {
   const [suiteName, setSuiteName] = useState("")
   const [suiteWidth, setSuiteWidth] = useState(288)
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [hydratingCase, setHydratingCase] = useState(false)
   const suiteResizeStart = useRef<{ x: number; width: number } | null>(null)
 
   useEffect(() => {
     publishSuitePanelWidth(suiteWidth)
   }, [suiteWidth])
+
+  // Depend on id / presence, not project|testCase object identity after shell upserts.
+  const projectId = project?.id
+  const hasCase = Boolean(testCase)
+  useEffect(() => {
+    if (!projectId || isNew || hasCase || !caseId) return
+    let active = true
+    setHydratingCase(true)
+    void fetchProjectCase(projectId, caseId)
+      .then((body) => {
+        if (!active) return
+        upsertWorkspaceEntities({ cases: [body.item] })
+      })
+      .catch((cause) => {
+        if (!active || isAuthSessionError(cause)) return
+      })
+      .finally(() => {
+        if (active) setHydratingCase(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [projectId, isNew, hasCase, caseId])
 
   if (project && loadedKey !== loadKey) {
     setLoadedKey(loadKey)
@@ -141,12 +171,22 @@ export function CaseEditor() {
 
   const dirty = draft ? JSON.stringify(draft) !== baseline : false
 
+  const siblingCases = useMemo(() => {
+    if (!data || !project || !testCase) return [] as TestCase[]
+    return data.cases
+      .filter((item) => item.projectId === project.id && item.suiteId === testCase.suiteId)
+      .sort((a, b) => a.number - b.number || a.title.localeCompare(b.title, "es"))
+  }, [data, project, testCase])
+
+  const projectKey = project?.key
+  const caseTitleCode = testCase && projectKey
+    ? caseCode(projectKey, testCase.number, testCase.idPrefix, testCase.customId)
+    : "Nuevo caso"
   useEffect(() => {
-    if (!project) return
-    const code = testCase ? caseCode(project.key, testCase.number, testCase.idPrefix, testCase.customId) : "Nuevo caso"
+    if (!projectKey) return
     const title = draft?.title.trim() || "Sin título"
-    document.title = `${isNew ? "Nuevo caso" : `${code} ${title}`} · ${product.name}`
-  }, [project, testCase, draft?.title, isNew])
+    document.title = `${isNew ? "Nuevo caso" : `${caseTitleCode} ${title}`} · ${product.name}`
+  }, [projectKey, caseTitleCode, draft?.title, isNew])
 
   useEffect(() => {
     if (!dirty) return
@@ -157,9 +197,22 @@ export function CaseEditor() {
     return () => window.removeEventListener("beforeunload", onLeave)
   }, [dirty])
 
+  useEffect(() => {
+    setModuleEditorDirty("case-editor", dirty)
+    return () => setModuleEditorDirty("case-editor", false)
+  }, [dirty])
+
   if (!data || !project) return <MissingProject />
 
   if (!isNew && !testCase) {
+    if (hydratingCase) {
+      return (
+        <div className="grid place-items-center gap-3 p-10 text-sm text-muted-foreground">
+          <LoaderCircle className="size-6 animate-spin text-primary" />
+          Cargando caso…
+        </div>
+      )
+    }
     return (
       <div className="p-4 md:p-6">
         <EmptyCase
@@ -274,6 +327,32 @@ export function CaseEditor() {
     }
   }
 
+  useEffect(() => {
+    if (isNew || !testCase || !project) return
+    const currentId = testCase.id
+    const projectIdForNav = project.id
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key !== "j" && key !== "k") return
+      const index = siblingCases.findIndex((item) => item.id === currentId)
+      if (index < 0) return
+      const next =
+        key === "j"
+          ? siblingCases[Math.min(siblingCases.length - 1, index + 1)]
+          : siblingCases[Math.max(0, index - 1)]
+      if (!next || next.id === currentId) return
+      event.preventDefault()
+      requestNavigation(`/proyectos/${projectIdForNav}/casos/${next.id}`)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [isNew, testCase, project, siblingCases, dirty])
+
   async function saveAndNavigate() {
     if (!pendingNavigation || saving) return
     const destination = pendingNavigation.destination
@@ -320,6 +399,8 @@ export function CaseEditor() {
       showCases
       activeCaseId={testCase?.id}
       projectKey={project.key}
+      caseCounts={data.counts?.bySuite}
+      totalCaseCount={data.counts?.byProject?.[project.id]?.cases}
       onSelectCase={(item) => requestNavigation(`/proyectos/${project.id}/casos/${item.id}`)}
       onSelect={(id) => {
         requestNavigation(caseCollectionUrl, id === "todas" ? null : id)
@@ -831,15 +912,30 @@ export function CaseEditor() {
                   .filter((item) => item.caseId === testCase.id)
                   .map((defect) => (
                     <li key={defect.id} className="text-sm">
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {defect.number > 0 ? defectCode(project.key, defect.number) : defect.id}
+                      </span>
+                      {" · "}
                       {defect.title} · {defectStatusLabel[defect.status]}
-                      {defect.externalUrl ? (
-                        <>
-                          {" · "}
-                          <a className="underline-offset-2 hover:underline" href={defect.externalUrl} target="_blank" rel="noreferrer">
-                            Enlace
-                          </a>
-                        </>
-                      ) : null}
+                      {(() => {
+                        const href = resolveDefectExternalHref(
+                          defect.externalUrl,
+                          defect.externalId,
+                          project.azureBaseUrl,
+                        )
+                        if (href) {
+                          return (
+                            <>
+                              {" · "}
+                              <a className="underline-offset-2 hover:underline" href={href} target="_blank" rel="noreferrer">
+                                Enlace
+                              </a>
+                            </>
+                          )
+                        }
+                        if (defect.externalId) return <>{` · Azure #${defect.externalId}`}</>
+                        return null
+                      })()}
                     </li>
                   ))}
               </ul>

@@ -1,10 +1,11 @@
 "use client"
 
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Plus } from "lucide-react"
+import { LoaderCircle, Plus } from "lucide-react"
 import { toast } from "sonner"
+import { useAuth } from "@/components/auth/auth-provider"
 import { EmptyState, FormField, PageHeader, reportError } from "@/components/bits"
 import { EnumSelect } from "@/components/enum-select"
 import { MissingProject } from "@/components/missing-project"
@@ -30,38 +31,116 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { runStats } from "@/lib/metrics"
+import {
+  assigneeName,
+  assigneeSelectOptions,
+  projectAssigneePeople,
+  runListStatus,
+} from "@/lib/assignees"
+import { isAuthSessionError } from "@/lib/backend-sync"
+import { useRefetchOnModuleEntry } from "@/lib/module-refresh"
+import { fetchAllProjectCases, fetchProjectRuns, type RunListItem } from "@/lib/project-lists"
+import { upsertWorkspaceEntities } from "@/lib/store"
 import { descendantIds, flattenSuites } from "@/lib/suites"
 import { caseCode, formatDateTime, normalize } from "@/lib/text"
 import { useWorkspace } from "@/components/use-workspace"
 import type { TestCase } from "@/lib/types"
 
+type ListFilter = "todas" | "en_progreso" | "parciales" | "cerradas"
+
 export function RunsPanel() {
   const router = useRouter()
+  const auth = useAuth()
   const { store, data, project } = useWorkspace()
   const draft = store.runDraftIds
   const [appliedDraft, setAppliedDraft] = useState<string[] | null>(null)
   const [open, setOpen] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
   const [quick, setQuick] = useState(false)
+  const [pageItems, setPageItems] = useState<RunListItem[]>([])
+  const [listLoading, setListLoading] = useState(true)
+  const [listError, setListError] = useState("")
+  const [listRevision, setListRevision] = useState(0)
+  const [listFilter, setListFilter] = useState<ListFilter>("todas")
 
   if (draft && draft !== appliedDraft) {
     setAppliedDraft(draft)
     setOpen(true)
   }
 
+  const projectId = project?.id
+  const loadList = useCallback(async () => {
+    if (!projectId) return
+    setListLoading(true)
+    setListError("")
+    try {
+      const body = await fetchProjectRuns(projectId, { page: 1, pageSize: 200 })
+      setPageItems(body.items)
+    } catch (cause) {
+      if (isAuthSessionError(cause)) return
+      setListError(cause instanceof Error ? cause.message : "No se pudieron cargar las corridas.")
+      setPageItems([])
+    } finally {
+      setListLoading(false)
+    }
+  }, [projectId, listRevision])
+
+  useEffect(() => {
+    void loadList()
+  }, [loadList])
+
+  const bumpListRevision = useCallback(() => {
+    setListRevision((value) => value + 1)
+  }, [])
+  useRefetchOnModuleEntry("corridas", bumpListRevision)
+
+  const assignees = useMemo(
+    () =>
+      project
+        ? projectAssigneePeople(data?.members ?? [], project.id, auth.user)
+        : [],
+    [auth.user, data?.members, project],
+  )
+
+  const visibleItems = useMemo(() => {
+    return pageItems.filter((run) => {
+      if (listFilter === "todas") return true
+      if (listFilter === "en_progreso") return run.status === "en_progreso"
+      if (listFilter === "parciales") return run.closeType === "parcial"
+      return run.status === "cerrada" && run.closeType !== "parcial"
+    })
+  }, [listFilter, pageItems])
+
   if (!data || !project) return <MissingProject />
 
-  const runs = data.runs
-    .filter((item) => item.projectId === project.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  const removingRun = runs.find((item) => item.id === removing)
+  const removingRun = pageItems.find((item) => item.id === removing) ?? data.runs.find((item) => item.id === removing)
+  const filterCounts = {
+    todas: pageItems.length,
+    en_progreso: pageItems.filter((item) => item.status === "en_progreso").length,
+    parciales: pageItems.filter((item) => item.closeType === "parcial").length,
+    cerradas: pageItems.filter((item) => item.status === "cerrada" && item.closeType !== "parcial").length,
+  }
+
+  function openRun(run: RunListItem) {
+    const status = runListStatus(run)
+    if (status.action === "Reanudar") {
+      const local = data?.runs.find((item) => item.id === run.id)
+      if (local) store.reopenRun(run.id)
+      else {
+        // Shell list row may not be hydrated yet; player will reopen after fetch if still closed.
+        router.push(`/proyectos/${project!.id}/corridas/${run.id}?reanudar=1`)
+        return
+      }
+      toast.success("Corrida reanudada")
+    }
+    router.push(`/proyectos/${project!.id}/corridas/${run.id}`)
+  }
 
   return (
     <div className="mx-auto grid w-full min-w-0 max-w-screen-2xl gap-5 p-4 md:p-6">
       <PageHeader
         title="Corridas"
-        description="Elige casos y registra si pasaron, fallaron, quedaron bloqueados o se omitieron."
+        description="Elige casos y registra si pasaron, fallaron, quedaron bloqueados o se omitieron. Puedes continuar una interrumpida o reanudar una parcial."
         actions={
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row"><Button variant="outline" className="w-full sm:w-auto" onClick={() => { setQuick(true); setOpen(true) }}>Prueba rápida</Button><Button className="w-full sm:w-auto" onClick={() => { setQuick(false); setOpen(true) }}>
             <Plus />
@@ -69,18 +148,57 @@ export function RunsPanel() {
           </Button></div>
         }
       />
-      {runs.length === 0 ? (
+      {listLoading ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <LoaderCircle className="size-4 animate-spin" />
+          Cargando corridas…
+        </div>
+      ) : listError ? (
+        <EmptyState title="No se pudieron cargar las corridas" body={listError} action={<Button onClick={bumpListRevision}>Reintentar</Button>} />
+      ) : pageItems.length === 0 ? (
         <EmptyState
           title="Todavía no hay corridas"
           body="Crea una con los casos de un sprint, de una suite o con la selección que ya tengas."
           action={<Button onClick={() => { setQuick(true); setOpen(true) }}>Prueba rápida</Button>}
         />
       ) : (
+        <div className="grid gap-3">
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filtrar corridas">
+            {(
+              [
+                ["todas", "Todas"],
+                ["en_progreso", "En progreso"],
+                ["parciales", "Parciales"],
+                ["cerradas", "Cerradas"],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={value}
+                type="button"
+                size="sm"
+                variant={listFilter === value ? "default" : "outline"}
+                aria-pressed={listFilter === value}
+                onClick={() => setListFilter(value)}
+              >
+                {label}
+                <span className="tabular-nums text-xs opacity-80">{filterCounts[value]}</span>
+              </Button>
+            ))}
+          </div>
+          {visibleItems.length === 0 ? (
+            <EmptyState
+              title="Ninguna corrida en este filtro"
+              body="Cambia el filtro o crea una corrida nueva."
+              action={<Button variant="outline" onClick={() => setListFilter("todas")}>Ver todas</Button>}
+            />
+          ) : (
         <ul className="grid gap-3">
-          {runs.map((run) => {
-            const stats = runStats(run)
+          {visibleItems.map((run) => {
+            const stats = run.stats
             const sprint = data.sprints.find((item) => item.id === run.sprintId)
             const plan = data.plans.find((item) => item.id === run.planId)
+            const status = runListStatus(run)
+            const who = assigneeName(assignees, run.assigneeId, "")
             return (
               <li key={run.id} className="rounded-xl border bg-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -95,14 +213,17 @@ export function RunsPanel() {
                       {formatDateTime(run.createdAt)}
                       {sprint ? ` · ${sprint.name}` : ""}
                       {plan ? ` · ${plan.name}` : ""}
-                      {run.status === "cerrada" ? " · Cerrada" : " · En progreso"}
+                      {` · ${status.label}`}
+                      {who ? ` · ${who}` : ""}
+                      {stats.pending > 0 ? ` · ${stats.pending} pendientes` : ""}
                     </p>
                   </div>
-                  <div className="flex shrink-0 gap-2">
-                    <Button asChild size="sm">
-                      <Link href={`/proyectos/${project.id}/corridas/${run.id}`}>
-                        {run.status === "cerrada" ? "Ver" : "Ejecutar"}
-                      </Link>
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    <Button size="sm" onClick={() => openRun(run)}>
+                      {status.action}
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={`/proyectos/${project.id}/corridas/${run.id}/reporte`}>Reporte</Link>
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => setRemoving(run.id)}>
                       Eliminar
@@ -120,6 +241,8 @@ export function RunsPanel() {
             )
           })}
         </ul>
+          )}
+        </div>
       )}
 
       <RunFormDialog
@@ -134,6 +257,7 @@ export function RunsPanel() {
         onCreated={(id) => {
           setOpen(false)
           store.setRunDraftIds(null)
+          bumpListRevision()
           router.push(`/proyectos/${project.id}/corridas/${id}`)
         }}
       />
@@ -152,6 +276,7 @@ export function RunsPanel() {
                 if (!removing) return
                 store.deleteRun(removing)
                 setRemoving(null)
+                bumpListRevision()
                 toast.success("Corrida eliminada")
               }}
             >
@@ -179,22 +304,30 @@ function RunFormDialog({
   onCreated: (id: string) => void
   initialCaseIds: string[]
 }) {
+  const auth = useAuth()
   const { store, data, project } = useWorkspace()
   const [seen, setSeen] = useState(false)
   const [name, setName] = useState("")
   const [sprintId, setSprintId] = useState("none")
   const [planId, setPlanId] = useState("none")
+  const [assigneeId, setAssigneeId] = useState("ninguno")
   const [query, setQuery] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [quickBuild, setQuickBuild] = useState("")
   const [environmentChoice, setEnvironmentChoice] = useState("none")
   const [customEnvironment, setCustomEnvironment] = useState("")
+  const [cases, setCases] = useState<TestCase[]>([])
+  const [casesLoading, setCasesLoading] = useState(false)
+  // Depend on id, not project object — upsertWorkspaceEntities clones the shell and
+  // would retrigger this effect forever (Cargando casos…).
+  const projectId = project?.id
 
   if (open && !seen) {
     setSeen(true)
     setName(quick ? "Prueba rápida" : "")
     setSprintId("none")
     setPlanId("none")
+    setAssigneeId(auth.user?.id ?? "ninguno")
     setQuery("")
     setSelected(initialCaseIds)
     const configured = project
@@ -205,15 +338,29 @@ function RunFormDialog({
   }
   if (!open && seen) setSeen(false)
 
-  const cases = useMemo(
-    () =>
-      data && project
-        ? data.cases
-            .filter((item) => item.projectId === project.id)
-            .sort((a, b) => a.number - b.number)
-        : [],
-    [data, project],
-  )
+  useEffect(() => {
+    if (!open || !projectId) return
+    let active = true
+    setCasesLoading(true)
+    void fetchAllProjectCases(projectId)
+      .then((items) => {
+        if (!active) return
+        upsertWorkspaceEntities({ cases: items })
+        setCases(items)
+      })
+      .catch((cause) => {
+        if (!active || isAuthSessionError(cause)) return
+        reportError(cause)
+        setCases([])
+      })
+      .finally(() => {
+        if (active) setCasesLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [open, projectId])
+
   const suites = data && project ? data.suites.filter((item) => item.projectId === project.id) : []
   const sprints = data && project ? data.sprints.filter((item) => item.projectId === project.id) : []
   const plans = data && project ? data.plans.filter((item) => item.projectId === project.id) : []
@@ -284,11 +431,31 @@ function RunFormDialog({
     toggleIds(ids, true)
   }
 
+  const assigneePeople = projectAssigneePeople(data.members, project.id, auth.user)
+  const resolvedAssigneeId = assigneeId === "ninguno" ? null : assigneeId
+
+  function ensureAssigneeMember(id: string | null) {
+    if (!id || !auth.user || id !== auth.user.id) return
+    store.ensureMember({
+      id: auth.user.id,
+      projectId: project!.id,
+      name: auth.user.name,
+      role: auth.user.role,
+    })
+  }
+
   function create() {
     try {
+      ensureAssigneeMember(resolvedAssigneeId)
       if (quick) {
         if (selected.length !== 1) throw new Error("Elige un solo caso para la prueba rápida.")
-        const run = store.createQuickRun({ projectId: project!.id, caseId: selected[0], environment: selectedEnvironment, build: quickBuild })
+        const run = store.createQuickRun({
+          projectId: project!.id,
+          caseId: selected[0],
+          environment: selectedEnvironment,
+          build: quickBuild,
+          assigneeId: resolvedAssigneeId,
+        })
         toast.success("Prueba rápida lista")
         onCreated(run.id)
         return
@@ -300,6 +467,7 @@ function RunFormDialog({
         planId: planId === "none" ? null : planId,
         caseIds: selected,
         environment: selectedEnvironment,
+        assigneeId: resolvedAssigneeId,
       })
       toast.success("Corrida creada")
       onCreated(run.id)
@@ -317,127 +485,100 @@ function RunFormDialog({
             {quick ? "Selecciona un caso para ejecutar de forma puntual." : "Marca una suite para incluir sus casos, o agrega los de un sprint."}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3">
-          {!quick ? <FormField label="Nombre" htmlFor="run-name">
-            <Input
-              id="run-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Humo de checkout"
+        <div className="grid gap-4">
+          {!quick ? (
+            <FormField label="Nombre">
+              <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="Regresión login" />
+            </FormField>
+          ) : null}
+          {environmentField()}
+          <FormField label="Responsable">
+            <EnumSelect
+              ariaLabel="Responsable de la corrida"
+              value={assigneeId}
+              onChange={setAssigneeId}
+              options={assigneeSelectOptions(assigneePeople, "Sin responsable", auth.user?.id)}
             />
-          </FormField> : null}
-          {quick ? <div className="grid gap-3 sm:grid-cols-2">{environmentField()}<FormField label="Build o versión"><Input value={quickBuild} onChange={(e) => setQuickBuild(e.target.value)} placeholder="2026.11.26" /></FormField></div> : null}
-          {!quick ? <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="Sprint">
-              <EnumSelect
-                value={sprintId}
-                onChange={setSprintId}
-                options={[
-                  { value: "none", label: "Sin sprint" },
-                  ...sprints.map((item) => ({ value: item.id, label: item.name })),
-                ]}
-              />
+          </FormField>
+          {quick ? (
+            <FormField label="Build">
+              <Input value={quickBuild} onChange={(event) => setQuickBuild(event.target.value)} placeholder="build-123" />
             </FormField>
-            <FormField label="Plan">
-              <EnumSelect
-                value={planId}
-                onChange={setPlanId}
-                options={[
-                  { value: "none", label: "Sin plan" },
-                  ...plans.map((item) => ({ value: item.id, label: item.name })),
-                ]}
-              />
-            </FormField>
-            {environmentField()}
-          </div> : null}
-          {!quick ? <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={addSprintCases} disabled={sprintId === "none"}>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <FormField label="Sprint">
+                <EnumSelect
+                  value={sprintId}
+                  onChange={setSprintId}
+                  options={[
+                    { value: "none", label: "Sin sprint" },
+                    ...sprints.map((item) => ({ value: item.id, label: item.name })),
+                  ]}
+                />
+              </FormField>
+              <FormField label="Plan">
+                <EnumSelect
+                  value={planId}
+                  onChange={setPlanId}
+                  options={[
+                    { value: "none", label: "Sin plan" },
+                    ...plans.map((item) => ({ value: item.id, label: item.name })),
+                  ]}
+                />
+              </FormField>
+            </div>
+          )}
+          {!quick && sprintId !== "none" ? (
+            <Button type="button" variant="outline" size="sm" className="w-fit" onClick={addSprintCases}>
               Agregar casos del sprint
             </Button>
-            <span className="self-center text-xs text-muted-foreground">
-              {selected.length} casos en la corrida
-            </span>
-          </div> : <p className="text-sm text-muted-foreground">Selecciona exactamente un caso.</p>}
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filtrar casos"
-            aria-label="Filtrar casos de la corrida"
-          />
-          <div className="max-h-80 overflow-y-auto rounded-lg border">
-            {flat.length === 0 ? (
-              <p className="p-4 text-sm text-muted-foreground">No hay casos para mostrar.</p>
-            ) : (
-              flat.map((row) => {
-                const direct = visible.filter((item) =>
-                  descendantIds(suites, row.suite.id).includes(item.suiteId),
-                )
-                const own = visible.filter((item) => item.suiteId === row.suite.id)
-                const allOn = direct.length > 0 && direct.every((item) => selected.includes(item.id))
-                const someOn = direct.some((item) => selected.includes(item.id))
+          ) : null}
+          <FormField label="Buscar casos">
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID o título" />
+          </FormField>
+          {casesLoading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <LoaderCircle className="size-4 animate-spin" />
+              Cargando casos…
+            </div>
+          ) : (
+            <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border p-2">
+              {flat.map((row) => {
+                const suiteCaseIds = visible
+                  .filter((item) => descendantIds(suites, row.suite.id).includes(item.suiteId))
+                  .map((item) => item.id)
+                const allOn = suiteCaseIds.length > 0 && suiteCaseIds.every((id) => selected.includes(id))
                 return (
-                  <div key={row.suite.id} className="border-b last:border-0">
-                    <label
-                      className="flex items-center gap-2 bg-muted/40 px-3 py-2 text-sm font-medium"
-                      style={{ paddingLeft: `${row.depth * 16 + 12}px` }}
-                    >
-                      <Checkbox
-                        checked={allOn ? true : someOn ? "indeterminate" : false}
-                        onCheckedChange={(value) => toggleIds(direct.map((item) => item.id), value === true)}
-                      />
-                      {row.suite.name}
+                  <div key={row.suite.id} className="grid gap-1">
+                    <label className="flex items-center gap-2 text-sm font-medium">
+                      <Checkbox checked={allOn} onCheckedChange={(value) => toggleIds(suiteCaseIds, value === true)} />
+                      <span style={{ paddingLeft: `${row.depth * 12}px` }}>{row.suite.name}</span>
                     </label>
-                    {own.map((item) => (
-                      <CaseRow
-                        key={item.id}
-                        item={item}
-                        projectKey={project.key}
-                        depth={row.depth + 1}
-                        checked={selected.includes(item.id)}
-                        onCheckedChange={(on) => toggleIds([item.id], on)}
-                      />
-                    ))}
+                    {visible
+                      .filter((item) => item.suiteId === row.suite.id)
+                      .map((item) => (
+                        <label key={item.id} className="flex items-center gap-2 pl-6 text-sm">
+                          <Checkbox
+                            checked={selected.includes(item.id)}
+                            onCheckedChange={(value) => toggleIds([item.id], value === true)}
+                          />
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {caseCode(project.key, item.number, item.idPrefix, item.customId)}
+                          </span>
+                          <span className="truncate">{item.title}</span>
+                        </label>
+                      ))}
                   </div>
                 )
-              })
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancelar
-          </Button>
-            <Button onClick={create}>{quick ? "Iniciar prueba rápida" : "Crear corrida"}</Button>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+          <Button onClick={create} disabled={casesLoading}>{quick ? "Empezar" : "Crear corrida"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function CaseRow({
-  item,
-  projectKey,
-  depth,
-  checked,
-  onCheckedChange,
-}: {
-  item: TestCase
-  projectKey: string
-  depth: number
-  checked: boolean
-  onCheckedChange: (on: boolean) => void
-}) {
-  return (
-    <label
-      className="flex items-center gap-2 px-3 py-2 text-sm"
-      style={{ paddingLeft: `${depth * 16 + 12}px` }}
-    >
-      <Checkbox checked={checked} onCheckedChange={(value) => onCheckedChange(value === true)} />
-      <span className="font-mono text-xs text-muted-foreground">{caseCode(projectKey, item.number, item.idPrefix, item.customId)}</span>
-      <span className="min-w-0 flex-1 truncate">{item.title}</span>
-      {item.status === "obsoleto" ? (
-        <span className="text-xs text-muted-foreground">Obsoleto</span>
-      ) : null}
-    </label>
   )
 }

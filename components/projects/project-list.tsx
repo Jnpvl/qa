@@ -91,11 +91,12 @@ export function ProjectList() {
               <li key={project.id} className="rounded-xl border bg-card p-4">
                 <ProjectSummary
                   project={project}
-                  cases={data.cases.filter((item) => item.projectId === project.id).length}
+                  cases={data.counts?.byProject?.[project.id]?.cases ?? data.cases.filter((item) => item.projectId === project.id).length}
                   sprints={data.sprints.filter((item) => item.projectId === project.id).length}
                   creator={project.createdByName ?? "Anterior al registro de autoría"}
                   members={data.members.filter((item) => item.projectId === project.id).length}
                   openRuns={
+                    data.counts?.byProject?.[project.id]?.openRuns ??
                     data.runs.filter(
                       (item) => item.projectId === project.id && item.status === "en_progreso",
                     ).length
@@ -124,11 +125,13 @@ export function ProjectList() {
               </thead>
               <tbody>
                 {projects.map((project) => {
-                  const cases = data.cases.filter((item) => item.projectId === project.id).length
+                  const cases = data.counts?.byProject?.[project.id]?.cases ?? data.cases.filter((item) => item.projectId === project.id).length
                   const sprints = data.sprints.filter((item) => item.projectId === project.id).length
-                  const openRuns = data.runs.filter(
-                    (item) => item.projectId === project.id && item.status === "en_progreso",
-                  ).length
+                  const openRuns =
+                    data.counts?.byProject?.[project.id]?.openRuns ??
+                    data.runs.filter(
+                      (item) => item.projectId === project.id && item.status === "en_progreso",
+                    ).length
                   return (
                     <tr
                       key={project.id}

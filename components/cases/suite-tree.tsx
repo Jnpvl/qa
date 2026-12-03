@@ -53,6 +53,8 @@ export function SuiteTree({
   activeCaseId,
   projectKey,
   onSelectCase,
+  caseCounts,
+  totalCaseCount,
 }: {
   projectId: string
   suites: Suite[]
@@ -63,12 +65,21 @@ export function SuiteTree({
   activeCaseId?: string
   projectKey?: string
   onSelectCase?: (testCase: TestCase) => void
+  caseCounts?: Record<string, number>
+  totalCaseCount?: number
 }) {
   const store = useStore()
   const projectSuites = suites.filter((suite) => suite.projectId === projectId)
   const projectCases = cases.filter((item) => item.projectId === projectId)
   const activeSuite = projectCases.find((item) => item.id === activeCaseId)?.suiteId ??
     projectSuites.find((suite) => suite.id === selectedId)?.id
+  const totalCases = totalCaseCount ?? projectCases.length
+  function countForSuite(suiteId: string) {
+    if (caseCounts) {
+      return descendantIds(projectSuites, suiteId).reduce((sum, id) => sum + (caseCounts[id] ?? 0), 0)
+    }
+    return projectCases.filter((item) => descendantIds(projectSuites, suiteId).includes(item.suiteId)).length
+  }
   const activePath = new Set<string>()
   let pathSuite = projectSuites.find((suite) => suite.id === activeSuite)
   while (pathSuite) {
@@ -128,7 +139,7 @@ export function SuiteTree({
         )}
       >
         <span>Todas</span>
-        <span className="text-xs text-muted-foreground tabular-nums">{projectCases.length}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{totalCases}</span>
       </button>
       {roots.length === 0 ? (
         <p className="px-2 text-xs text-muted-foreground">
@@ -157,6 +168,7 @@ export function SuiteTree({
             showCases={showCases}
             activeCaseId={activeCaseId}
             projectKey={projectKey}
+            countForSuite={countForSuite}
             onSelectCase={onSelectCase}
             onCreateChild={(parentId) => setEditor({ mode: "create", parentId })}
             onRename={(target) => setEditor({ mode: "rename", suite: target })}
@@ -251,6 +263,7 @@ function SuiteNode({
   onMove,
   onDelete,
   onReorder,
+  countForSuite,
 }: {
   suite: Suite
   depth: number
@@ -270,12 +283,11 @@ function SuiteNode({
   onMove: (suite: Suite) => void
   onDelete: (suite: Suite) => void
   onReorder: (id: string, direction: -1 | 1) => void
+  countForSuite: (suiteId: string) => number
 }) {
   const children = childSuites(suites, projectId, suite.id)
   const open = !collapsed.has(suite.id)
-  const count = cases.filter((item) =>
-    descendantIds(suites, suite.id).includes(item.suiteId),
-  ).length
+  const count = countForSuite(suite.id)
 
   return (
     <div>
@@ -371,6 +383,7 @@ function SuiteNode({
               onMove={onMove}
               onDelete={onDelete}
               onReorder={onReorder}
+              countForSuite={countForSuite}
             />
           ))}
         </>

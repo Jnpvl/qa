@@ -34,6 +34,8 @@ export interface Project {
   name: string
   description: string
   environments: { local: string; stage: string; production: string }
+  /** Base Azure DevOps project URL, e.g. https://dev.azure.com/org/project — used to link bare work-item numbers. */
+  azureBaseUrl?: string
   createdAt: string
   createdById?: string
   createdByName?: string
@@ -169,6 +171,8 @@ export interface Plan {
 export interface Defect {
   id: string
   projectId: string
+  /** Per-project sequential number for PREFIX-001 display (like cases). */
+  number: number
   caseId: string | null
   runId: string | null
   title: string
@@ -207,6 +211,30 @@ export interface Requirement {
   createdAt: string
 }
 
+export interface WorkspaceProjectCounts {
+  cases: number
+  runs: number
+  openRuns: number
+  defects: number
+  suites: number
+  plans: number
+  requirements: number
+  maxCaseNumber: number
+  maxDefectNumber: number
+}
+
+export interface WorkspaceCounts {
+  byProject: Record<string, WorkspaceProjectCounts>
+  bySuite: Record<string, number>
+  bySprint?: Record<string, { cases: number; runs: number }>
+}
+
+export interface WorkspaceDeleted {
+  cases: string[]
+  runs: string[]
+  defects: string[]
+}
+
 export interface DemoState {
   version: 3
   projects: Project[]
@@ -220,6 +248,10 @@ export interface DemoState {
   requirements: Requirement[]
   autoAdvance: boolean
   initialized: boolean
+  /** When true, GET was a shell and PUT must merge heavies (never wipe by omission). */
+  shell?: boolean
+  counts?: WorkspaceCounts
+  deleted?: WorkspaceDeleted
 }
 
 export interface CaseDraft {

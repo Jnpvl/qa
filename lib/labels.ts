@@ -5,6 +5,7 @@ import type {
   ExecutionType,
   Priority,
   ResultStatus,
+  RunStatus,
   Severity,
   SprintStatus,
 } from "@/lib/types"
@@ -67,6 +68,26 @@ export const resultLabel: Record<ResultStatus, string> = {
   skipped: "Omitido",
 }
 
+/** Last non-pending run result filters for the Casos list (excludes in-progress pendiente). */
+export type LastResultFilter = "todos" | "passed" | "failed" | "blocked" | "skipped" | "sin_resultado"
+
+export const lastResultFilterLabel: Record<LastResultFilter, string> = {
+  todos: "Último resultado",
+  passed: "Pasó",
+  failed: "Falló",
+  blocked: "Bloqueado",
+  skipped: "Omitido",
+  sin_resultado: "Sin corrida",
+}
+
+export const lastResultFilters: LastResultFilter[] = [
+  "passed",
+  "failed",
+  "blocked",
+  "skipped",
+  "sin_resultado",
+]
+
 export const sprintStatusLabel: Record<SprintStatus, string> = {
   planeado: "Planeado",
   activo: "Activo",
@@ -83,3 +104,13 @@ export const defectStatusLabel: Record<DefectStatus, string> = {
 }
 
 export const defectStatuses: DefectStatus[] = ["abierto", "en_progreso", "resuelto", "cerrado"]
+
+export const runStatusLabel: Record<RunStatus, string> = {
+  en_progreso: "En progreso",
+  cerrada: "Cerrada",
+}
+
+export const runCloseTypeLabel: Record<"completa" | "parcial", string> = {
+  completa: "Completa",
+  parcial: "Parcial",
+}

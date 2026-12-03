@@ -60,7 +60,7 @@ export function GlossaryContent() {
       <section className="grid gap-2">
         <h2 className="font-medium">Defectos y equipo</h2>
         <p className="text-muted-foreground">
-          Un defecto nace de un resultado fallido: título, severidad, estado (abierto, en progreso, resuelto o cerrado) y un enlace opcional a Jira o GitHub. El equipo es una lista de nombres y roles para asignar responsables; es independiente de las cuentas usadas para iniciar sesión.
+          Un defecto nace de un resultado fallido: título, severidad, estado (abierto, en progreso, resuelto o cerrado) y un enlace opcional a Jira, Azure DevOps o GitHub. Organización es la cuenta compartida; Equipo del proyecto son las personas de esa organización asignadas a un proyecto concreto (sin asignación no lo ven, salvo el propietario).
         </p>
       </section>
 
@@ -94,7 +94,7 @@ export function GlossaryContent() {
           <li className="flex flex-wrap items-center gap-2">
             <Kbd>J</Kbd>
             <Kbd>K</Kbd>
-            <span>En una corrida, caso siguiente o anterior.</span>
+            <span>Caso siguiente o anterior (en corrida o editor de casos de la misma suite).</span>
           </li>
           <li className="flex flex-wrap items-center gap-2">
             <Kbd>P</Kbd>

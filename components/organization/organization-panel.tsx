@@ -8,7 +8,8 @@ import { useAuth } from "@/components/auth/auth-provider"
 import { EmptyState, PageHeader } from "@/components/bits"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { apiBase } from "@/lib/api-url"
+import { authenticatedJson, isAuthSessionError } from "@/lib/backend-sync"
+import { useRefetchOnModuleEntry } from "@/lib/module-refresh"
 
 type OrganizationData = {
   id: string
@@ -31,33 +32,23 @@ export function OrganizationPanel() {
   const [error, setError] = useState("")
   const canManage = auth.user?.role === "owner"
 
-  const api = useCallback(async <T,>(path: string, init?: RequestInit) => {
-    const token = await auth.getAccessToken()
-    const response = await fetch(`${apiBase}/api/v1/organization${path}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...init?.headers },
-      cache: "no-store",
-    })
-    const body = await response.json().catch(() => ({})) as { message?: string | string[] }
-    if (!response.ok) throw new Error(Array.isArray(body.message) ? body.message[0] : body.message || "No se pudo completar la solicitud.")
-    return body as T
-  }, [auth.getAccessToken])
-
   const load = useCallback(async () => {
     setLoading(true)
     setError("")
     try {
-      const result = await api<OrganizationData>("/current")
+      const result = await authenticatedJson<OrganizationData>("/api/v1/organization/current")
       setOrganization(result)
       setName(result.name)
     } catch (cause) {
+      if (isAuthSessionError(cause)) return
       setError(cause instanceof Error ? cause.message : "No se pudo cargar la organización.")
     } finally {
       setLoading(false)
     }
-  }, [api])
+  }, [])
 
   useEffect(() => { void load() }, [load])
+  useRefetchOnModuleEntry("organizacion", load)
   useEffect(() => {
     if (auth.user && auth.user.role !== "owner") router.replace("/")
   }, [auth.user, router])
@@ -66,11 +57,12 @@ export function OrganizationPanel() {
     event.preventDefault()
     setSaving(true)
     try {
-      const result = await api<{ id: string; name: string }>("/current", { method: "PUT", body: JSON.stringify({ name }) })
+      const result = await authenticatedJson<{ id: string; name: string }>("/api/v1/organization/current", { method: "PUT", body: JSON.stringify({ name }) })
       setOrganization((current) => current ? { ...current, name: result.name } : current)
       auth.updateOrganizationName(result.name)
       toast.success("Nombre de la organización actualizado")
     } catch (cause) {
+      if (isAuthSessionError(cause)) return
       toast.error(cause instanceof Error ? cause.message : "No se pudo actualizar la organización.")
     } finally {
       setSaving(false)
@@ -82,7 +74,7 @@ export function OrganizationPanel() {
     setInviting(true)
     setInviteLink("")
     try {
-      const result = await api<InvitationResponse>("/invitations", { method: "POST", body: JSON.stringify({ email }) })
+      const result = await authenticatedJson<InvitationResponse>("/api/v1/organization/invitations", { method: "POST", body: JSON.stringify({ email }) })
       const url = new URL("/", window.location.origin)
       url.searchParams.set("invite", result.token)
       setInviteLink(url.toString())
@@ -90,6 +82,7 @@ export function OrganizationPanel() {
       await load()
       toast.success("Invitación creada. Comparte el enlace con esa persona.")
     } catch (cause) {
+      if (isAuthSessionError(cause)) return
       toast.error(cause instanceof Error ? cause.message : "No se pudo crear la invitación.")
     } finally {
       setInviting(false)
@@ -111,7 +104,7 @@ export function OrganizationPanel() {
 
   return (
     <div className="mx-auto grid w-full min-w-0 max-w-screen-xl gap-5 p-4 md:p-6">
-      <PageHeader title="Organización" description="Administra el nombre y quién puede acceder a sus proyectos y datos." />
+      <PageHeader title="Organización" description="Administra el nombre y las cuentas de la organización. Asignar a un proyecto concreto se hace en Equipo de cada proyecto." />
 
       <section className="grid gap-4 rounded-xl border bg-card p-4 md:p-5">
         <div className="flex items-start gap-3"><div className="rounded-lg bg-primary/10 p-2 text-primary"><Building2 className="size-5" /></div><div><h2 className="font-semibold">Datos de la organización</h2><p className="text-sm text-muted-foreground">Los proyectos y registros de QA pertenecen a esta organización.</p></div></div>
@@ -122,7 +115,7 @@ export function OrganizationPanel() {
       </section>
 
       <section className="grid gap-4 rounded-xl border bg-card p-4 md:p-5">
-        <div className="flex items-start gap-3"><div className="rounded-lg bg-primary/10 p-2 text-primary"><Users className="size-5" /></div><div><h2 className="font-semibold">Personas</h2><p className="text-sm text-muted-foreground">Cada persona invitada podrá ver y trabajar con los datos de esta organización.</p></div></div>
+        <div className="flex items-start gap-3"><div className="rounded-lg bg-primary/10 p-2 text-primary"><Users className="size-5" /></div><div><h2 className="font-semibold">Personas</h2><p className="text-sm text-muted-foreground">Invitar aquí crea una cuenta en la organización. Eso no las mete solas en un proyecto: el propietario las asigna en Equipo de cada proyecto.</p></div></div>
         {canManage ? <form onSubmit={(event) => void invite(event)} className="flex flex-col gap-2 sm:flex-row">
           <Input type="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="correo@empresa.com" aria-label="Correo de la persona a invitar" />
           <Button type="submit" disabled={inviting} className="shrink-0">{inviting ? <LoaderCircle className="animate-spin" /> : <MailPlus />}Invitar</Button>

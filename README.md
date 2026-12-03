@@ -86,3 +86,13 @@ El nombre visible está en `lib/product.ts`, en `name`. Cámbialo ahí y se actu
 ## API separada
 
 El backend NestJS está en `../qa-api`. Su contrato actual está versionado bajo `/api/v1`; el frontend no importa código interno de la API. PostgreSQL conserva el espacio inicial como documento JSON con control de revisión para facilitar la migración del estado previo. Antes de habilitar edición concurrente para el equipo, se debe normalizar a tablas y operaciones por recurso.
+
+## Pendientes (observaciones de uso)
+
+Los ítems de Defectos del Sprint 17 Matco V2 (severidad, estatus al crear, saltos de línea, ID propio, enlace Azure con URL base por proyecto, campos del formulario) ya quedaron cubiertos en la app.
+
+Queda pendiente a nivel de plataforma (no de ese sprint):
+
+- **Sincronización Azure / Teams.** Los requisitos y defectos pueden guardar referencias a Azure DevOps, pero aún no hay sync ni notificaciones de Teams.
+- **Playwright CI.** Los vínculos a Playwright son documentales; no generan código ni importan resultados de CI (sigue por archivos).
+- **Normalización del workspace.** Antes de edición concurrente fina, conviene pasar el JSON por organización a tablas y operaciones por recurso. Ya hay un primer endpoint paginado de defectos (`GET /api/v1/projects/:projectId/defects`); falta casos y el resto de colecciones.

@@ -29,6 +29,36 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | null>(null)
 const tokenKey = "qa.auth.token"
 
+/** Read persisted token; migrate sessionStorage → localStorage once so tab close keeps the session. */
+function readStoredToken(): string | null {
+  const fromLocal = window.localStorage.getItem(tokenKey)
+  if (fromLocal) return fromLocal
+  const fromSession = window.sessionStorage.getItem(tokenKey)
+  if (!fromSession) return null
+  window.localStorage.setItem(tokenKey, fromSession)
+  window.sessionStorage.removeItem(tokenKey)
+  return fromSession
+}
+
+function writeStoredToken(value: string) {
+  window.localStorage.setItem(tokenKey, value)
+  window.sessionStorage.removeItem(tokenKey)
+}
+
+function clearStoredToken() {
+  window.localStorage.removeItem(tokenKey)
+  window.sessionStorage.removeItem(tokenKey)
+}
+
+class AuthRequestError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = "AuthRequestError"
+    this.status = status
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${apiBase}/api/v1/auth${path}`, {
     ...init,
@@ -36,7 +66,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
   })
   const body = await response.json().catch(() => ({})) as { message?: string | string[] }
-  if (!response.ok) throw new Error(Array.isArray(body.message) ? body.message[0] : body.message || "No fue posible conectar con el servicio de acceso.")
+  if (!response.ok) {
+    const message = Array.isArray(body.message) ? body.message[0] : body.message || "No fue posible conectar con el servicio de acceso."
+    throw new AuthRequestError(response.status, message)
+  }
   return body as T
 }
 
@@ -52,13 +85,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void (async () => {
       const invite = new URLSearchParams(window.location.search).get("invite")
       if (active) setInvitationToken(invite)
-      const savedToken = window.sessionStorage.getItem(tokenKey)
+      const savedToken = readStoredToken()
       if (savedToken) {
         try {
           const currentUser = await request<WorkspaceUser>("/me", { headers: { Authorization: `Bearer ${savedToken}` } })
           if (active) { setToken(savedToken); setUser(currentUser) }
-        } catch {
-          window.sessionStorage.removeItem(tokenKey)
+        } catch (cause) {
+          // Expired/invalid tokens must clear silently so WorkspaceGate sends the user to login,
+          // not the generic "No se pudo conectar" screen.
+          clearStoredToken()
+          if (active && cause instanceof AuthRequestError && cause.status !== 401) {
+            setError(cause.message)
+          }
         }
       }
       if (active) setReady(true)
@@ -67,7 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const acceptSession = useCallback((response: SessionResponse) => {
-    window.sessionStorage.setItem(tokenKey, response.accessToken)
+    writeStoredToken(response.accessToken)
     setToken(response.accessToken)
     setUser(response.user)
     setError(null)
@@ -86,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [acceptSession])
 
   const logout = useCallback(() => {
-    window.sessionStorage.removeItem(tokenKey)
+    clearStoredToken()
     setToken(null)
     setUser(null)
   }, [])

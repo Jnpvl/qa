@@ -51,9 +51,15 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  /** When false (default), only Cancel/X close the dialog — not overlay click or Escape. */
+  closeOnDismiss = false,
+  onPointerDownOutside,
+  onInteractOutside,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
+  closeOnDismiss?: boolean
 }) {
   return (
     <DialogPortal>
@@ -65,6 +71,18 @@ function DialogContent({
           className
         )}
         {...props}
+        onPointerDownOutside={(event) => {
+          if (!closeOnDismiss) event.preventDefault()
+          onPointerDownOutside?.(event)
+        }}
+        onInteractOutside={(event) => {
+          if (!closeOnDismiss) event.preventDefault()
+          onInteractOutside?.(event)
+        }}
+        onEscapeKeyDown={(event) => {
+          if (!closeOnDismiss) event.preventDefault()
+          onEscapeKeyDown?.(event)
+        }}
       >
         {children}
         {showCloseButton && (

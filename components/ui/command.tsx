@@ -54,6 +54,7 @@ function CommandDialog({
           className
         )}
         showCloseButton={showCloseButton}
+        closeOnDismiss
       >
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>

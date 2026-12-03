@@ -1,16 +1,20 @@
 import { Badge } from "@/components/ui/badge"
 import {
   caseStatusLabel,
+  defectStatusLabel,
   executionLabel,
   priorityLabel,
   resultLabel,
+  severityLabel,
 } from "@/lib/labels"
 import { cn } from "@/lib/utils"
 import type {
   CaseStatus,
+  DefectStatus,
   ExecutionType,
   Priority,
   ResultStatus,
+  Severity,
 } from "@/lib/types"
 
 const executionClass: Record<ExecutionType, string> = {
@@ -69,6 +73,36 @@ export function ResultBadge({ status }: { status: ResultStatus }) {
   return (
     <Badge variant="outline" className={resultClass[status]}>
       {resultLabel[status]}
+    </Badge>
+  )
+}
+
+const defectStatusClass: Record<DefectStatus, string> = {
+  abierto: "border-transparent bg-red-100 text-red-800",
+  en_progreso: "border-transparent bg-amber-100 text-amber-950",
+  resuelto: "border-transparent bg-emerald-100 text-emerald-800",
+  cerrado: "border-transparent bg-muted text-muted-foreground",
+}
+
+export function DefectStatusBadge({ status }: { status: DefectStatus }) {
+  return (
+    <Badge variant="outline" className={defectStatusClass[status]}>
+      {defectStatusLabel[status]}
+    </Badge>
+  )
+}
+
+const severityClass: Record<Severity, string> = {
+  menor: "border-border bg-background text-muted-foreground",
+  mayor: "border-transparent bg-amber-100 text-amber-950",
+  critica: "border-transparent bg-orange-100 text-orange-900",
+  bloqueante: "border-transparent bg-red-100 text-red-800",
+}
+
+export function SeverityBadge({ severity }: { severity: Severity }) {
+  return (
+    <Badge variant="outline" className={severityClass[severity]}>
+      {severityLabel[severity]}
     </Badge>
   )
 }

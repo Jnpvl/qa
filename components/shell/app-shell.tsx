@@ -48,7 +48,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { product } from "@/lib/product"
-import { replaceWorkspaceMembers, useStore } from "@/lib/store"
+import { clearWorkspaceDeleted, replaceWorkspaceMembers, useStore } from "@/lib/store"
 import {
   SUITE_PANEL_WIDTH_EVENT,
   SUITE_SIDEBAR_COLLAPSE_AT,
@@ -102,15 +102,23 @@ function ShellFrame({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     function onBackendSync(event: Event) {
-      const detail = (event as CustomEvent<{ status?: string; message?: string; members?: import("@/lib/types").Member[] }>).detail
+      const detail = (event as CustomEvent<{ status?: string; message?: string; members?: import("@/lib/types").Member[]; clearDeleted?: boolean }>).detail
+      if (detail?.status === "unauthorized") {
+        auth.logout()
+        router.replace("/ingresar")
+        return
+      }
       if (detail?.status === "error") toast.error(detail.message ?? "No se pudo guardar en el backend.")
-      if (detail?.status === "saved" && Array.isArray(detail.members)) replaceWorkspaceMembers(detail.members)
+      if (detail?.status === "saved") {
+        if (detail.clearDeleted) clearWorkspaceDeleted()
+        if (Array.isArray(detail.members)) replaceWorkspaceMembers(detail.members)
+      }
     }
     window.addEventListener("qa-backend-sync", onBackendSync)
     return () => {
       window.removeEventListener("qa-backend-sync", onBackendSync)
     }
-  }, [])
+  }, [auth, router])
 
   useEffect(() => {
     function onSuitePanelWidth(event: Event) {
@@ -162,13 +170,13 @@ function ShellFrame({ children }: { children: ReactNode }) {
         field.focus()
       } else if (event.key === "?") {
         setHelpOpen(true)
-      } else if (event.key.toLowerCase() === "c" && project && pathname.endsWith("/casos")) {
-        router.push(`/proyectos/${project.id}/casos/nuevo`)
+      } else if (event.key.toLowerCase() === "c" && projectId && pathname.endsWith("/casos")) {
+        router.push(`/proyectos/${projectId}/casos/nuevo`)
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [pathname, project, router])
+  }, [pathname, projectId, router])
 
   const renderLinks = (compact = false) => (
     <nav className="grid gap-1">

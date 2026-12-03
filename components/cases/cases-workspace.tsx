@@ -1,15 +1,15 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useRouter } from "next/navigation"
-import { ChevronDown, GripVertical, MoreHorizontal, Plus, X } from "lucide-react"
+import { ChevronDown, GripVertical, LoaderCircle, MoreHorizontal, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { EmptyState, FormField, PageHeader, reportError } from "@/components/bits"
 import { SuiteTree } from "@/components/cases/suite-tree"
 import { EnumSelect } from "@/components/enum-select"
 import { MissingProject } from "@/components/missing-project"
-import { CaseStatusBadge, ExecutionBadge, PriorityMark } from "@/components/status-pills"
+import { CaseStatusBadge, ExecutionBadge, PriorityMark, ResultBadge } from "@/components/status-pills"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +44,11 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { CaseImportDialog, exportCases } from "@/components/cases/case-transfer"
-import { filterCases, sortCases, type CaseSortKey } from "@/lib/cases-query"
+import type { CaseSortKey } from "@/lib/cases-query"
+import { type CaseLastResult } from "@/lib/case-last-result"
+import { loadCaseFilters, saveCaseFilters } from "@/lib/case-filters"
+import { isAuthSessionError } from "@/lib/backend-sync"
+import { useRefetchOnModuleEntry } from "@/lib/module-refresh"
 import { downloadText } from "@/lib/csv"
 import { downloadPlaywrightAgentPackage } from "@/lib/playwright-package"
 import {
@@ -52,12 +56,23 @@ import {
   caseStatusLabel,
   executionLabel,
   executionTypes,
+  lastResultFilterLabel,
+  lastResultFilters,
   priorities,
   priorityLabel,
+  type LastResultFilter,
 } from "@/lib/labels"
+import {
+  fetchAllCaseIds,
+  fetchAllProjectCases,
+  fetchProjectCases,
+  type CaseListItem,
+  type CaseListProgress,
+} from "@/lib/project-lists"
+import { upsertWorkspaceEntities } from "@/lib/store"
 import { descendantIds, flattenSuites, suitePath } from "@/lib/suites"
 import { publishSuitePanelWidth } from "@/lib/suite-panel-layout"
-import { caseCode } from "@/lib/text"
+import { caseCode, formatDate } from "@/lib/text"
 import { useWorkspace } from "@/components/use-workspace"
 import { cn } from "@/lib/utils"
 import type {
@@ -68,8 +83,16 @@ import type {
   TestCase,
 } from "@/lib/types"
 
-const PAGE_SIZE_OPTIONS = [25, 50, 100] as const
+const PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const
 const DEFAULT_PAGE_SIZE = 50
+const emptyProgress: CaseListProgress = {
+  passed: 0,
+  failed: 0,
+  blocked: 0,
+  skipped: 0,
+  none: 0,
+  total: 0,
+}
 
 type BulkMode =
   | "suite"
@@ -85,23 +108,44 @@ type BulkMode =
 export function CasesWorkspace() {
   const router = useRouter()
   const { store, data, project } = useWorkspace()
-  const [query, setQuery] = useState("")
-  const [priority, setPriority] = useState<Priority | "todas">("todas")
-  const [execution, setExecution] = useState<ExecutionType | "todas">("todas")
-  const [status, setStatus] = useState<CaseStatus | "todos">("todos")
-  const [sprintId, setSprintId] = useState<string | "todos">("todos")
-  const [tag, setTag] = useState<string | "todas">("todas")
-  const [suiteId, setSuiteId] = useState<string | "todas">(() =>
-    store.preferredSuiteId && data?.suites.some((item) => item.id === store.preferredSuiteId && item.projectId === project?.id)
-      ? store.preferredSuiteId
-      : "todas",
+  const savedFilters = useMemo(
+    () => (project ? loadCaseFilters(project.id) : null),
+    // Only hydrate once per project mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project?.id],
   )
-  const [sort, setSort] = useState<{ key: CaseSortKey; dir: "asc" | "desc" }>({
-    key: "number",
-    dir: "asc",
+  const [query, setQuery] = useState(savedFilters?.query ?? "")
+  const [priority, setPriority] = useState<Priority | "todas">(savedFilters?.priority ?? "todas")
+  const [execution, setExecution] = useState<ExecutionType | "todas">(savedFilters?.execution ?? "todas")
+  const [status, setStatus] = useState<CaseStatus | "todos">(savedFilters?.status ?? "todos")
+  const [sprintId, setSprintId] = useState<string | "todos">(savedFilters?.sprintId ?? "todos")
+  const [tag, setTag] = useState<string | "todas">(savedFilters?.tag ?? "todas")
+  const [lastResult, setLastResult] = useState<LastResultFilter>(savedFilters?.lastResult ?? "todos")
+  const [suiteId, setSuiteId] = useState<string | "todas">(() => {
+    if (
+      savedFilters?.suiteId &&
+      savedFilters.suiteId !== "todas" &&
+      data?.suites.some((item) => item.id === savedFilters.suiteId && item.projectId === project?.id)
+    ) {
+      return savedFilters.suiteId
+    }
+    return store.preferredSuiteId &&
+      data?.suites.some((item) => item.id === store.preferredSuiteId && item.projectId === project?.id)
+      ? store.preferredSuiteId
+      : "todas"
   })
+  const [sort, setSort] = useState<{ key: CaseSortKey; dir: "asc" | "desc" }>(
+    savedFilters?.sort ?? {
+      key: "number",
+      dir: "asc",
+    },
+  )
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState<number | "all">(DEFAULT_PAGE_SIZE)
+  const [pageSize, setPageSize] = useState<number>(
+    savedFilters?.pageSize && PAGE_SIZE_OPTIONS.includes(savedFilters.pageSize as (typeof PAGE_SIZE_OPTIONS)[number])
+      ? savedFilters.pageSize
+      : DEFAULT_PAGE_SIZE,
+  )
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [treeOpen, setTreeOpen] = useState(false)
@@ -115,6 +159,14 @@ export function CasesWorkspace() {
   const [moveError, setMoveError] = useState("")
   const [importOpen, setImportOpen] = useState(false)
   const [suiteWidth, setSuiteWidth] = useState(288)
+  const [pageItems, setPageItems] = useState<CaseListItem[]>([])
+  const [filteredTotal, setFilteredTotal] = useState(0)
+  const [pageCount, setPageCount] = useState(1)
+  const [safePage, setSafePage] = useState(1)
+  const [progress, setProgress] = useState<CaseListProgress>(emptyProgress)
+  const [listLoading, setListLoading] = useState(true)
+  const [listError, setListError] = useState("")
+  const [listRevision, setListRevision] = useState(0)
   const suiteResizeStart = useRef<{ x: number; width: number } | null>(null)
   const shift = useRef(false)
 
@@ -122,8 +174,8 @@ export function CasesWorkspace() {
     publishSuitePanelWidth(suiteWidth)
   }, [suiteWidth])
 
-  const filterKey = [query, priority, execution, status, sprintId, tag, suiteId, sort.key, sort.dir, String(pageSize)].join("|")
-  const selectionKey = [project?.id ?? "", suiteId, query, priority, execution, status, sprintId, tag].join("|")
+  const filterKey = [query, priority, execution, status, sprintId, tag, lastResult, suiteId, sort.key, sort.dir, String(pageSize)].join("|")
+  const selectionKey = [project?.id ?? "", suiteId, query, priority, execution, status, sprintId, tag, lastResult].join("|")
   const [appliedFilter, setAppliedFilter] = useState(filterKey)
   const [selectionScope, setSelectionScope] = useState(selectionKey)
   const filtersChanged = appliedFilter !== filterKey
@@ -148,37 +200,87 @@ export function CasesWorkspace() {
     () => (data && project ? data.sprints.filter((item) => item.projectId === project.id) : []),
     [data, project],
   )
+  const activeSprint = useMemo(
+    () => sprints.find((item) => item.status === "activo") ?? null,
+    [sprints],
+  )
+  const viewPreset: "hoy" | "borradores" | null =
+    status === "borrador" && sprintId === "todos" && priority === "todas" && execution === "todas" && tag === "todas" && lastResult === "todos"
+      ? "borradores"
+      : activeSprint &&
+          sprintId === activeSprint.id &&
+          status === "todos" &&
+          priority === "todas" &&
+          execution === "todas" &&
+          tag === "todas" &&
+          lastResult === "todos"
+        ? "hoy"
+        : null
 
-  const filtered = useMemo(() => {
-    if (!project) return []
-    return sortCases(
-      filterCases({
-        cases: projectCases,
-        projectKey: project.key,
-        suites,
-        suiteId,
-        query,
-        priority,
-        execution,
-        status,
-        sprintId,
-        tag,
-      }),
-      sort,
-    )
-  }, [project, projectCases, suites, suiteId, query, priority, execution, status, sprintId, tag, sort])
+  const listQuery = useMemo(
+    () => ({
+      suiteId,
+      sprintId,
+      status,
+      priority,
+      execution,
+      tag,
+      q: query,
+      lastResult,
+      sort: sort.key,
+      dir: sort.dir,
+    }),
+    [suiteId, sprintId, status, priority, execution, tag, query, lastResult, sort.key, sort.dir],
+  )
 
-  const effectivePageSize = pageSize === "all" ? Math.max(filtered.length, 1) : pageSize
-  const pageCount = Math.max(1, Math.ceil(filtered.length / effectivePageSize))
-  if (!filtersChanged && page > pageCount) setPage(pageCount)
-  const safePage = filtersChanged ? 1 : Math.min(page, pageCount)
-  const start = (safePage - 1) * effectivePageSize
-  const pageItems = filtered.slice(start, start + effectivePageSize)
+  const projectId = project?.id
+  const loadList = useCallback(async () => {
+    if (!projectId) return
+    setListLoading(true)
+    setListError("")
+    try {
+      const body = await fetchProjectCases(projectId, {
+        ...listQuery,
+        page,
+        pageSize,
+      })
+      setPageItems(body.items)
+      upsertWorkspaceEntities({ cases: body.items })
+      setFilteredTotal(body.total)
+      setPageCount(body.pageCount)
+      setSafePage(body.page)
+      setProgress(body.progress)
+      if (body.page !== page) setPage(body.page)
+    } catch (cause) {
+      if (isAuthSessionError(cause)) return
+      setListError(cause instanceof Error ? cause.message : "No se pudieron cargar los casos.")
+      setPageItems([])
+      setFilteredTotal(0)
+      setPageCount(1)
+      setSafePage(1)
+      setProgress(emptyProgress)
+    } finally {
+      setListLoading(false)
+    }
+  }, [projectId, listQuery, page, pageSize, listRevision])
+
+  useEffect(() => {
+    void loadList()
+  }, [loadList])
+
+  const bumpListRevision = useCallback(() => {
+    setListRevision((value) => value + 1)
+  }, [])
+  useRefetchOnModuleEntry("casos", bumpListRevision)
+
+  const start = (safePage - 1) * pageSize
   const allPageSelected = pageItems.length > 0 && pageItems.every((item) => selected.has(item.id))
   const somePageSelected = pageItems.some((item) => selected.has(item.id))
-  const tags = [...new Set(projectCases.flatMap((item) => item.tags))].sort((a, b) =>
+  const tags = [...new Set([...projectCases, ...pageItems].flatMap((item) => item.tags))].sort((a, b) =>
     a.localeCompare(b, "es"),
   )
+  const suiteCaseCounts = data?.counts?.bySuite ?? {}
+  const projectCaseTotal = data?.counts?.byProject?.[project?.id ?? ""]?.cases ?? projectCases.length
   const flatSuites = project ? flattenSuites(data?.suites ?? [], project.id) : []
   const selectedSuite = suiteId === "todas" ? null : suites.find((item) => item.id === suiteId)
   const selectedSuiteIncludesChildren = selectedSuite
@@ -187,10 +289,71 @@ export function CasesWorkspace() {
 
   if (!data || !project) return <MissingProject />
 
+  function refreshList() {
+    setListRevision((value) => value + 1)
+  }
+
   function chooseSuite(id: string | "todas") {
     setSuiteId(id)
     if (id !== "todas") store.setPreferredSuiteId(id)
   }
+
+  function applyVistaHoy() {
+    if (!activeSprint) {
+      toast.message("No hay un sprint activo", {
+        description: "Marca un sprint como Activo en Sprints, o filtra manualmente.",
+      })
+      return
+    }
+    setSprintId(activeSprint.id)
+    setStatus("todos")
+    setPriority("todas")
+    setExecution("todas")
+    setTag("todas")
+    setLastResult("todos")
+    setQuery("")
+  }
+
+  function applyBorradores() {
+    setStatus("borrador")
+    setSprintId("todos")
+    setPriority("todas")
+    setExecution("todas")
+    setTag("todas")
+    setLastResult("todos")
+  }
+
+  function clearVistaPresets() {
+    setStatus("todos")
+    setSprintId("todos")
+  }
+
+  function clearAllFilters() {
+    setQuery("")
+    setPriority("todas")
+    setExecution("todas")
+    setStatus("todos")
+    setSprintId("todos")
+    setTag("todas")
+    setLastResult("todos")
+    setSuiteId("todas")
+  }
+
+  useEffect(() => {
+    if (!project) return
+    saveCaseFilters(project.id, {
+      query,
+      priority,
+      execution,
+      status,
+      sprintId,
+      tag,
+      lastResult,
+      suiteId,
+      sort,
+      pageSize,
+    })
+  }, [project, query, priority, execution, status, sprintId, tag, lastResult, suiteId, sort, pageSize])
 
   function toggleSort(key: CaseSortKey) {
     setSort((current) =>
@@ -239,8 +402,14 @@ export function CasesWorkspace() {
     })
   }
 
-  function selectFiltered() {
-    setSelected(new Set(filtered.map((item) => item.id)))
+  async function selectFiltered() {
+    try {
+      const ids = await fetchAllCaseIds(project!.id, listQuery)
+      setSelected(new Set(ids))
+    } catch (cause) {
+      if (isAuthSessionError(cause)) return
+      toast.error(cause instanceof Error ? cause.message : "No se pudieron seleccionar los casos filtrados.")
+    }
   }
 
   function runSelected(ids: string[]) {
@@ -281,6 +450,7 @@ export function CasesWorkspace() {
       }
       setMoveError("")
       setBulk(null)
+      refreshList()
     } catch (error) {
       if (bulk === "suite") {
         const message = error instanceof Error ? error.message : "Elige una suite."
@@ -303,6 +473,12 @@ export function CasesWorkspace() {
         }
       : null,
     tag !== "todas" ? { label: `Etiqueta: ${tag}`, clear: () => setTag("todas") } : null,
+    lastResult !== "todos"
+      ? {
+          label: `Último: ${lastResultFilterLabel[lastResult]}`,
+          clear: () => setLastResult("todos"),
+        }
+      : null,
   ].filter((item): item is { label: string; clear: () => void } => Boolean(item))
   const hiddenActiveFilterCount = [priority !== "todas", execution !== "todas", tag !== "todas"].filter(Boolean).length
 
@@ -313,8 +489,10 @@ export function CasesWorkspace() {
       suites={data.suites}
       cases={data.cases}
       selectedId={suiteId}
-      showCases
+      showCases={projectCases.length > 0}
       projectKey={project.key}
+      caseCounts={suiteCaseCounts}
+      totalCaseCount={projectCaseTotal}
       onSelectCase={(item) => router.push(`/proyectos/${project.id}/casos/${item.id}`)}
       onSelect={(id) => {
         chooseSuite(id)
@@ -371,22 +549,50 @@ export function CasesWorkspace() {
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
-                      disabled={projectCases.length === 0}
-                      onSelect={() => exportCases(projectCases, suites, "casos.csv")}
+                      disabled={projectCaseTotal === 0}
+                      onSelect={() => {
+                        void (async () => {
+                          try {
+                            const items = await fetchAllProjectCases(project.id)
+                            upsertWorkspaceEntities({ cases: items })
+                            exportCases(items, suites, "casos.csv")
+                          } catch (error) {
+                            reportError(error)
+                          }
+                        })()
+                      }}
                     >
                       Exportar CSV
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      disabled={projectCases.length === 0}
-                      onSelect={() =>
-                        downloadText("casos.json", JSON.stringify(projectCases, null, 2), "application/json")
-                      }
+                      disabled={projectCaseTotal === 0}
+                      onSelect={() => {
+                        void (async () => {
+                          try {
+                            const items = await fetchAllProjectCases(project.id)
+                            upsertWorkspaceEntities({ cases: items })
+                            downloadText("casos.json", JSON.stringify(items, null, 2), "application/json")
+                          } catch (error) {
+                            reportError(error)
+                          }
+                        })()
+                      }}
                     >
                       Exportar JSON
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      disabled={projectCases.length === 0}
-                      onSelect={() => downloadPlaywrightAgentPackage(project, projectCases, suites)}
+                      disabled={projectCaseTotal === 0}
+                      onSelect={() => {
+                        void (async () => {
+                          try {
+                            const items = await fetchAllProjectCases(project.id)
+                            upsertWorkspaceEntities({ cases: items })
+                            downloadPlaywrightAgentPackage(project, items, suites)
+                          } catch (error) {
+                            reportError(error)
+                          }
+                        })()
+                      }}
                     >
                       Paquete Playwright
                     </DropdownMenuItem>
@@ -431,6 +637,31 @@ export function CasesWorkspace() {
                 </p>
               ) : null}
               <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">Vista</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewPreset === "hoy" ? "default" : "outline"}
+                    onClick={applyVistaHoy}
+                    title={activeSprint ? `Sprint activo: ${activeSprint.name}` : "Necesitas un sprint activo"}
+                  >
+                    Vista hoy
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={viewPreset === "borradores" ? "default" : "outline"}
+                    onClick={applyBorradores}
+                  >
+                    Borradores
+                  </Button>
+                  {viewPreset ? (
+                    <Button type="button" size="sm" variant="ghost" onClick={clearVistaPresets}>
+                      Quitar vista
+                    </Button>
+                  ) : null}
+                </div>
                 <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
                   <Input
                     data-search-input
@@ -464,6 +695,20 @@ export function CasesWorkspace() {
                       options={[
                         { value: "todos", label: "Sprint" },
                         ...sprints.map((item) => ({ value: item.id, label: item.name })),
+                      ]}
+                    />
+                    <EnumSelect
+                      size="sm"
+                      ariaLabel="Filtrar por último resultado"
+                      className="w-[calc(50%-0.25rem)] min-w-0 sm:w-44"
+                      value={lastResult}
+                      onChange={setLastResult}
+                      options={[
+                        { value: "todos", label: lastResultFilterLabel.todos },
+                        ...lastResultFilters.map((item) => ({
+                          value: item,
+                          label: lastResultFilterLabel[item],
+                        })),
                       ]}
                     />
                     <Button
@@ -539,6 +784,51 @@ export function CasesWorkspace() {
                     ))}
                   </div>
                 ) : null}
+                {progress.total > 0 ? (
+                  <div className="grid gap-2 rounded-lg border bg-card px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Progreso en corridas · {progress.total} casos en vista
+                      </p>
+                      {lastResult !== "todos" ? (
+                        <button
+                          type="button"
+                          className="text-xs text-primary underline-offset-2 hover:underline"
+                          onClick={() => setLastResult("todos")}
+                        >
+                          Ver todos los resultados
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ["passed", progress.passed],
+                          ["failed", progress.failed],
+                          ["blocked", progress.blocked],
+                          ["skipped", progress.skipped],
+                          ["sin_resultado", progress.none],
+                        ] as const
+                      ).map(([key, count]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setLastResult(lastResult === key ? "todos" : key)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+                            lastResult === key
+                              ? "border-primary bg-primary/10 text-foreground"
+                              : "bg-background text-muted-foreground hover:text-foreground",
+                          )}
+                          aria-pressed={lastResult === key}
+                        >
+                          <span>{lastResultFilterLabel[key]}</span>
+                          <span className="tabular-nums font-medium text-foreground">{count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               {selected.size > 0 ? (
@@ -574,27 +864,43 @@ export function CasesWorkspace() {
                   <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
                     Limpiar
                   </Button>
-                  {selected.size < filtered.length ? (
+                  {selected.size < filteredTotal ? (
                     <button
                       type="button"
                       className="text-xs text-primary underline-offset-2 hover:underline"
-                      onClick={selectFiltered}
+                      onClick={() => void selectFiltered()}
                     >
-                      Seleccionar los {filtered.length} filtrados
+                      Seleccionar los {filteredTotal} filtrados
                     </button>
                   ) : null}
                 </div>
               ) : null}
 
-              {filtered.length === 0 ? (
+              {listError ? (
+                <div className="grid gap-3 rounded-xl border p-4">
+                  <p role="alert" className="text-sm text-destructive">{listError}</p>
+                  <Button variant="outline" className="w-fit" onClick={() => void loadList()}>
+                    Reintentar
+                  </Button>
+                </div>
+              ) : listLoading && pageItems.length === 0 ? (
+                <div className="grid min-h-48 place-items-center">
+                  <LoaderCircle className="size-6 animate-spin text-muted-foreground" />
+                </div>
+              ) : filteredTotal === 0 ? (
                 query.trim() || activeFilters.length > 0 ? (
                   <EmptyState
                     title="No hay casos con estos filtros"
                     body="Quita un filtro o crea un caso en la suite que estás viendo."
                     action={
-                      <Button onClick={() => router.push(`/proyectos/${project.id}/casos/nuevo`)}>
-                        Nuevo caso
-                      </Button>
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="outline" onClick={clearAllFilters}>
+                          Limpiar filtros
+                        </Button>
+                        <Button onClick={() => router.push(`/proyectos/${project.id}/casos/nuevo`)}>
+                          Nuevo caso
+                        </Button>
+                      </div>
                     }
                   />
                 ) : (
@@ -631,6 +937,7 @@ export function CasesWorkspace() {
                           projectKey={project.key}
                           suiteLabel={suitePath(suites, item.suiteId).join(" / ")}
                           sprintLabel={sprintNames(item, sprints)}
+                          lastResult={item.lastResult ?? undefined}
                         />
                         <CaseMenu
                           onEdit={() => router.push(`/proyectos/${project.id}/casos/${item.id}`)}
@@ -638,6 +945,7 @@ export function CasesWorkspace() {
                             try {
                               const copy = store.duplicateCase(item.id)
                               toast.success("Caso duplicado")
+                              refreshList()
                               router.push(`/proyectos/${project.id}/casos/${copy.id}`)
                             } catch (error) {
                               reportError(error)
@@ -657,7 +965,7 @@ export function CasesWorkspace() {
                     ))}
                   </ul>
                   <div className="hidden min-w-0 overflow-x-auto rounded-xl border bg-card lg:block">
-                    <table className="w-full min-w-[760px] text-sm">
+                    <table className="w-full min-w-[860px] text-sm">
                       <thead className="border-b bg-muted/50 text-left text-xs text-muted-foreground">
                         <tr>
                           <th className="w-10 px-3 py-2">
@@ -672,6 +980,7 @@ export function CasesWorkspace() {
                           <SortHeader label="Prioridad" active={sort.key === "priority"} dir={sort.dir} onClick={() => toggleSort("priority")} />
                           <th className="px-3 py-2 font-medium">Ejecución</th>
                           <th className="px-3 py-2 font-medium">Estado</th>
+                          <th className="px-3 py-2 font-medium">Último</th>
                           <th className="px-3 py-2 font-medium">
                             <span className="sr-only">Acciones</span>
                           </th>
@@ -713,6 +1022,9 @@ export function CasesWorkspace() {
                             <td className="px-3 py-2">
                               <CaseStatusBadge status={item.status} />
                             </td>
+                            <td className="px-3 py-2">
+                              <LastResultCell result={item.lastResult ?? undefined} />
+                            </td>
                             <td className="px-3 py-2 text-right" onClick={(event) => event.stopPropagation()}>
                               <CaseMenu
                                 onEdit={() => router.push(`/proyectos/${project.id}/casos/${item.id}`)}
@@ -720,6 +1032,7 @@ export function CasesWorkspace() {
                                   try {
                                     const copy = store.duplicateCase(item.id)
                                     toast.success("Caso duplicado")
+                                    refreshList()
                                     router.push(`/proyectos/${project.id}/casos/${copy.id}`)
                                   } catch (error) {
                                     reportError(error)
@@ -743,9 +1056,10 @@ export function CasesWorkspace() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
                     <span>
-                      {filtered.length === 0
+                      {filteredTotal === 0
                         ? "0 de 0"
-                        : `${start + 1}–${Math.min(start + effectivePageSize, filtered.length)} de ${filtered.length}`}
+                        : `${start + 1}–${Math.min(start + pageSize, filteredTotal)} de ${filteredTotal}`}
+                      {listLoading ? " · Actualizando…" : ""}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="flex items-center gap-1.5 text-xs">
@@ -756,41 +1070,34 @@ export function CasesWorkspace() {
                           className="w-[7.5rem]"
                           value={String(pageSize)}
                           onChange={(value) => {
-                            setPageSize(value === "all" ? "all" : Number(value))
+                            setPageSize(Number(value))
                             setPage(1)
                           }}
-                          options={[
-                            ...PAGE_SIZE_OPTIONS.map((size) => ({
-                              value: String(size),
-                              label: `${size} por página`,
-                            })),
-                            { value: "all", label: "Todos" },
-                          ]}
+                          options={PAGE_SIZE_OPTIONS.map((size) => ({
+                            value: String(size),
+                            label: `${size} por página`,
+                          }))}
                         />
                       </label>
-                      {pageSize !== "all" ? (
-                        <>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={safePage <= 1}
-                            onClick={() => setPage(safePage - 1)}
-                          >
-                            Anterior
-                          </Button>
-                          <span className="tabular-nums">
-                            {safePage} / {pageCount}
-                          </span>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={safePage >= pageCount}
-                            onClick={() => setPage(safePage + 1)}
-                          >
-                            Siguiente
-                          </Button>
-                        </>
-                      ) : null}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage <= 1 || listLoading}
+                        onClick={() => setPage(safePage - 1)}
+                      >
+                        Anterior
+                      </Button>
+                      <span className="tabular-nums">
+                        {safePage} / {pageCount}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage >= pageCount || listLoading}
+                        onClick={() => setPage(safePage + 1)}
+                      >
+                        Siguiente
+                      </Button>
                     </div>
                   </div>
                 </>
@@ -897,7 +1204,14 @@ export function CasesWorkspace() {
         </DialogContent>
       </Dialog>
 
-      <CaseImportDialog open={importOpen} projectId={project.id} onOpenChange={setImportOpen} />
+      <CaseImportDialog
+        open={importOpen}
+        projectId={project.id}
+        onOpenChange={(open) => {
+          setImportOpen(open)
+          if (!open) refreshList()
+        }}
+      />
 
       <AlertDialog open={bulk === "delete"} onOpenChange={(open) => !open && setBulk(null)}>
         <AlertDialogContent>
@@ -931,18 +1245,32 @@ function sprintNames(
   return names.join(", ")
 }
 
+function LastResultCell({ result }: { result?: CaseLastResult }) {
+  if (!result) {
+    return <span className="text-xs text-muted-foreground">Sin corrida</span>
+  }
+  return (
+    <div className="flex flex-col items-start gap-0.5">
+      <ResultBadge status={result.status} />
+      <span className="text-[11px] text-muted-foreground">{formatDate(result.at)}</span>
+    </div>
+  )
+}
+
 function CaseMain({
   item,
   projectId,
   projectKey,
   suiteLabel,
   sprintLabel,
+  lastResult,
 }: {
   item: TestCase
   projectId: string
   projectKey: string
   suiteLabel: string
   sprintLabel: string
+  lastResult?: CaseLastResult
 }) {
   return (
     <Link href={`/proyectos/${projectId}/casos/${item.id}`} className="min-w-0 flex-1">
@@ -954,9 +1282,15 @@ function CaseMain({
         {suiteLabel}
         {sprintLabel ? ` · ${sprintLabel}` : ""}
       </p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <ExecutionBadge type={item.executionType} />
         <CaseStatusBadge status={item.status} />
+        {lastResult ? (
+          <>
+            <ResultBadge status={lastResult.status} />
+            <span className="text-[11px] text-muted-foreground">{formatDate(lastResult.at)}</span>
+          </>
+        ) : null}
       </div>
     </Link>
   )

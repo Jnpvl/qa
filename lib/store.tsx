@@ -11,6 +11,18 @@ import {
   type SetStateAction,
 } from "react"
 import { emptyWorkspace, migrate } from "@/lib/migrate"
+import {
+  createProjectCase,
+  createProjectDefect,
+  createProjectRun,
+  deleteProjectCases,
+  deleteProjectDefect,
+  deleteProjectRun,
+  patchProjectRunResult,
+  updateProjectCase,
+  updateProjectDefect,
+  updateProjectRun,
+} from "@/lib/project-writes"
 import { readState, writeState } from "@/lib/storage"
 import { descendantIds, effectiveSuitePrefix, wouldCycle } from "@/lib/suites"
 import { caseCode, createId, isProjectKey, normalize } from "@/lib/text"
@@ -78,6 +90,16 @@ function update(recipe: (draft: DemoState) => void) {
   return saved
 }
 
+/** Local-only mutation for heavies persisted via resource APIs (no workspace PUT). */
+function updateLocal(recipe: (draft: DemoState) => void) {
+  if (!snapshot) throw new Error("El espacio de trabajo todavía está cargando.")
+  const next = structuredClone(snapshot)
+  recipe(next)
+  snapshot = next
+  emit()
+  return next
+}
+
 function commitState(next: DemoState) {
   writeState(next)
   snapshot = next
@@ -89,16 +111,101 @@ function current() {
   return snapshot
 }
 
+function persistCaseWrite(projectId: string, caseId: string, mode: "create" | "update") {
+  const item = snapshot?.cases.find((row) => row.id === caseId)
+  if (!item) return
+  void (mode === "create" ? createProjectCase(projectId, item) : updateProjectCase(projectId, item))
+}
+
+function persistRunWrite(projectId: string, runId: string, mode: "create" | "update") {
+  const item = snapshot?.runs.find((row) => row.id === runId)
+  if (!item) return
+  void (mode === "create" ? createProjectRun(projectId, item) : updateProjectRun(projectId, item))
+}
+
+function persistDefectWrite(projectId: string, defectId: string, mode: "create" | "update") {
+  const item = snapshot?.defects.find((row) => row.id === defectId)
+  if (!item) return
+  void (mode === "create" ? createProjectDefect(projectId, item) : updateProjectDefect(projectId, item))
+}
+
 export function replaceWorkspaceFromBackend(raw: unknown) {
   const next = migrate(raw)
   if (!next) throw new Error("El espacio recibido del backend no se pudo leer.")
+  if (!next.deleted) next.deleted = { cases: [], runs: [], defects: [] }
   snapshot = next
+  emit()
+}
+
+/** Soft shell apply: refresh light fields/counts without clearing hydrated heavies. */
+export function applyWorkspaceShell(raw: unknown) {
+  const incoming = migrate(raw)
+  if (!incoming) throw new Error("El espacio recibido del backend no se pudo leer.")
+  if (!snapshot) {
+    replaceWorkspaceFromBackend(incoming)
+    return
+  }
+  snapshot = {
+    ...snapshot,
+    version: 3,
+    projects: incoming.projects,
+    sprints: incoming.sprints,
+    suites: incoming.suites,
+    plans: incoming.plans,
+    requirements: incoming.requirements,
+    members: incoming.members,
+    autoAdvance: incoming.autoAdvance,
+    initialized: incoming.initialized,
+    shell: true,
+    counts: incoming.counts ?? snapshot.counts,
+    deleted: snapshot.deleted ?? { cases: [], runs: [], defects: [] },
+    cases: snapshot.cases,
+    runs: snapshot.runs,
+    defects: snapshot.defects,
+  }
+  emit()
+}
+
+export function clearWorkspaceDeleted() {
+  if (!snapshot) return
+  if (!snapshot.deleted?.cases.length && !snapshot.deleted?.runs.length && !snapshot.deleted?.defects.length) return
+  snapshot = {
+    ...snapshot,
+    deleted: { cases: [], runs: [], defects: [] },
+  }
   emit()
 }
 
 export function replaceWorkspaceMembers(members: DemoState["members"]) {
   if (!snapshot) return
   snapshot = { ...snapshot, members: structuredClone(members) }
+  emit()
+}
+
+/** Merge API page rows into the local store without queuing a backend save. */
+export function upsertWorkspaceEntities(input: {
+  cases?: TestCase[]
+  runs?: TestRun[]
+  defects?: Defect[]
+}) {
+  if (!snapshot) return
+  const next = structuredClone(snapshot)
+  if (input.cases?.length) {
+    const byId = new Map(next.cases.map((item) => [item.id, item]))
+    for (const item of input.cases) byId.set(item.id, item)
+    next.cases = [...byId.values()]
+  }
+  if (input.runs?.length) {
+    const byId = new Map(next.runs.map((item) => [item.id, item]))
+    for (const item of input.runs) byId.set(item.id, item)
+    next.runs = [...byId.values()]
+  }
+  if (input.defects?.length) {
+    const byId = new Map(next.defects.map((item) => [item.id, item]))
+    for (const item of input.defects) byId.set(item.id, item)
+    next.defects = [...byId.values()]
+  }
+  snapshot = next
   emit()
 }
 
@@ -110,11 +217,54 @@ function cleanProjectEnvironments(value?: Project["environments"]): Project["env
   }
 }
 
+function ensureDeleted(draft: DemoState): NonNullable<DemoState["deleted"]> {
+  if (!draft.deleted) draft.deleted = { cases: [], runs: [], defects: [] }
+  return draft.deleted
+}
+
+function markDeleted(draft: DemoState, kind: keyof NonNullable<DemoState["deleted"]>, ids: string[]) {
+  const deleted = ensureDeleted(draft)
+  const set = new Set(deleted[kind])
+  for (const id of ids) {
+    if (id) set.add(id)
+  }
+  deleted[kind] = [...set]
+}
+
 function nextCaseNumber(state: DemoState, projectId: string) {
   const numbers = state.cases
     .filter((item) => item.projectId === projectId)
     .map((item) => item.number)
-  return (numbers.length ? Math.max(...numbers) : 0) + 1
+  const localMax = numbers.length ? Math.max(...numbers) : 0
+  const countedMax = state.counts?.byProject?.[projectId]?.maxCaseNumber ?? 0
+  return Math.max(localMax, countedMax) + 1
+}
+
+function nextDefectNumber(state: DemoState, projectId: string) {
+  const numbers = state.defects
+    .filter((item) => item.projectId === projectId)
+    .map((item) => item.number)
+  const localMax = numbers.length ? Math.max(...numbers) : 0
+  const countedMax = state.counts?.byProject?.[projectId]?.maxDefectNumber ?? 0
+  return Math.max(localMax, countedMax) + 1
+}
+
+function projectCounts(draft: DemoState, projectId: string) {
+  if (!draft.counts) draft.counts = { byProject: {}, bySuite: {} }
+  const current = draft.counts.byProject[projectId] ?? {
+    cases: 0,
+    runs: 0,
+    openRuns: 0,
+    defects: 0,
+    suites: 0,
+    plans: 0,
+    requirements: 0,
+    maxCaseNumber: 0,
+    maxDefectNumber: 0,
+  }
+  if (current.maxDefectNumber === undefined) current.maxDefectNumber = 0
+  draft.counts.byProject[projectId] = current
+  return current
 }
 
 function snapshotCase(item: TestCase): NonNullable<RunResult["caseSnapshot"]> {
@@ -253,6 +403,14 @@ const actions = {
       const project = draft.projects.find((item) => item.id === id)
       if (!project) return
       project.environments = cleanProjectEnvironments(environments)
+    })
+  },
+  updateProjectAzureBaseUrl(id: string, azureBaseUrl: string) {
+    update((draft) => {
+      const project = draft.projects.find((item) => item.id === id)
+      if (!project) return
+      const value = azureBaseUrl.trim().replace(/\/+$/, "")
+      project.azureBaseUrl = value || undefined
     })
   },
   deleteProject(id: string) {
@@ -452,7 +610,8 @@ const actions = {
     if (state.suites.some((item) => item.parentId === id)) {
       throw new Error("Esta suite tiene subsecciones. Muévelas o elimínalas primero.")
     }
-    if (state.cases.some((item) => item.suiteId === id)) {
+    const counted = state.counts?.bySuite?.[id] ?? 0
+    if (counted > 0 || state.cases.some((item) => item.suiteId === id)) {
       throw new Error("Pasa los casos a otra suite antes de eliminarla.")
     }
     update((draft) => {
@@ -579,8 +738,19 @@ const actions = {
 
     const save = update((next) => {
       next.suites = stagedSuites
-      next.cases.push(...createdCases)
     })
+    updateLocal((next) => {
+      next.cases.push(...createdCases)
+      const counts = projectCounts(next, projectId)
+      counts.cases += createdCases.length
+      for (const item of createdCases) {
+        counts.maxCaseNumber = Math.max(counts.maxCaseNumber, item.number)
+        if (next.counts) {
+          next.counts.bySuite[item.suiteId] = (next.counts.bySuite[item.suiteId] ?? 0) + 1
+        }
+      }
+    })
+    for (const item of createdCases) persistCaseWrite(projectId, item.id, "create")
     await save
     return {
       imported: createdCases.length,
@@ -603,9 +773,16 @@ const actions = {
       throw new Error(`El ID ${nextId} ya existe en este proyecto.`)
     }
     const testCase = buildCaseRecord(projectId, { ...draft, title }, nextNumber, effectiveSuitePrefix(state.suites, draft.suiteId))
-    update((next) => {
+    updateLocal((next) => {
       next.cases.push(testCase)
+      const counts = projectCounts(next, projectId)
+      counts.cases += 1
+      counts.maxCaseNumber = Math.max(counts.maxCaseNumber, testCase.number)
+      if (next.counts) {
+        next.counts.bySuite[testCase.suiteId] = (next.counts.bySuite[testCase.suiteId] ?? 0) + 1
+      }
     })
+    persistCaseWrite(projectId, testCase.id, "create")
     return testCase
   },
   updateCase(id: string, draft: CaseDraft) {
@@ -620,7 +797,7 @@ const actions = {
     }
     const steps = cleanSteps(draft.steps)
     const summary = changeSummary(existing, { ...draft, title }, steps)
-    return update((next) => {
+    updateLocal((next) => {
       const item = next.cases.find((candidate) => candidate.id === id)
       if (!item) return
       item.suiteId = draft.suiteId
@@ -643,10 +820,18 @@ const actions = {
         item.changes.push({ id: createId("chg"), at: item.updatedAt, summary })
       }
     })
+    persistCaseWrite(existing.projectId, id, "update")
   },
   deleteCases(ids: string[]) {
     const drop = new Set(ids)
-    update((draft) => {
+    const byProject = new Map<string, string[]>()
+    updateLocal((draft) => {
+      const removed = draft.cases.filter((item) => drop.has(item.id))
+      for (const item of removed) {
+        const list = byProject.get(item.projectId) ?? []
+        list.push(item.id)
+        byProject.set(item.projectId, list)
+      }
       draft.cases = draft.cases.filter((item) => !drop.has(item.id))
       for (const run of draft.runs) {
         run.results = run.results.filter((result) => !drop.has(result.caseId))
@@ -655,7 +840,17 @@ const actions = {
         plan.caseIds = plan.caseIds.filter((id) => !drop.has(id))
       }
       draft.defects = draft.defects.filter((item) => !item.caseId || !drop.has(item.caseId))
+      for (const item of removed) {
+        const counts = projectCounts(draft, item.projectId)
+        counts.cases = Math.max(0, counts.cases - 1)
+        if (draft.counts) {
+          draft.counts.bySuite[item.suiteId] = Math.max(0, (draft.counts.bySuite[item.suiteId] ?? 0) - 1)
+        }
+      }
     })
+    for (const [projectId, caseIds] of byProject) {
+      void deleteProjectCases(projectId, caseIds)
+    }
   },
   duplicateCase(id: string) {
     const state = current()
@@ -680,15 +875,22 @@ const actions = {
         },
       ],
     }
-    update((draft) => {
+    updateLocal((draft) => {
       draft.cases.push(copy)
+      const counts = projectCounts(draft, copy.projectId)
+      counts.cases += 1
+      counts.maxCaseNumber = Math.max(counts.maxCaseNumber, copy.number)
+      if (draft.counts) {
+        draft.counts.bySuite[copy.suiteId] = (draft.counts.bySuite[copy.suiteId] ?? 0) + 1
+      }
     })
+    persistCaseWrite(copy.projectId, copy.id, "create")
     return copy
   },
   bulkUpdate(ids: string[], patch: BulkPatch) {
     const selected = new Set(ids)
     if (!selected.size) return
-    update((draft) => {
+    updateLocal((draft) => {
       if (patch.suiteId) {
         const suite = draft.suites.find((item) => item.id === patch.suiteId)
         if (!suite) return
@@ -728,6 +930,11 @@ const actions = {
         }
       }
     })
+    const state = current()
+    for (const id of selected) {
+      const item = state.cases.find((row) => row.id === id)
+      if (item) persistCaseWrite(item.projectId, item.id, "update")
+    }
   },
   createPlan(input: {
     projectId: string
@@ -822,9 +1029,13 @@ const actions = {
         return { ...blankResult(caseId), caseSnapshot: snapshotCase(testCase) }
       }),
     }
-    update((draft) => {
+    updateLocal((draft) => {
       draft.runs.push(run)
+      const counts = projectCounts(draft, input.projectId)
+      counts.runs += 1
+      counts.openRuns += 1
     })
+    persistRunWrite(input.projectId, run.id, "create")
     return run
   },
   updateRunMeta(
@@ -838,7 +1049,9 @@ const actions = {
       build?: string
     },
   ) {
-    update((draft) => {
+    const existing = current().runs.find((item) => item.id === id)
+    if (!existing) return
+    updateLocal((draft) => {
       const run = draft.runs.find((item) => item.id === id)
       if (!run) return
       if (patch.name !== undefined) {
@@ -852,6 +1065,7 @@ const actions = {
       if (patch.environment !== undefined) run.environment = patch.environment.trim()
       if (patch.build !== undefined) run.build = patch.build.trim()
     })
+    persistRunWrite(existing.projectId, id, "update")
   },
   setRunResult(
     runId: string,
@@ -868,7 +1082,7 @@ const actions = {
     const state = current()
     const run = state.runs.find((item) => item.id === runId)
     if (!run || run.status === "cerrada") return false
-    update((draft) => {
+    updateLocal((draft) => {
       const target = draft.runs.find((item) => item.id === runId)
       const result = target?.results.find((item) => item.caseId === caseId)
       if (!target || target.status === "cerrada" || !result) return
@@ -879,10 +1093,14 @@ const actions = {
       if (patch.attachment !== undefined) result.attachment = patch.attachment
       if (patch.minutes !== undefined) result.minutes = patch.minutes
     })
+    const next = current().runs.find((item) => item.id === runId)?.results.find((item) => item.caseId === caseId)
+    if (next) void patchProjectRunResult(run.projectId, runId, caseId, { ...next })
     return true
   },
   closeRun(id: string, closeType: "completa" | "parcial" = "completa", closeNote = "") {
-    update((draft) => {
+    const existing = current().runs.find((item) => item.id === id)
+    if (!existing) return
+    updateLocal((draft) => {
       const run = draft.runs.find((item) => item.id === id)
       if (!run) return
       if (closeType === "completa" && run.results.some((item) => item.status === "pendiente")) {
@@ -892,17 +1110,25 @@ const actions = {
       run.closedAt = new Date().toISOString()
       run.closeType = closeType
       run.closeNote = closeNote.trim()
+      const counts = projectCounts(draft, run.projectId)
+      counts.openRuns = Math.max(0, counts.openRuns - 1)
     })
+    persistRunWrite(existing.projectId, id, "update")
   },
   reopenRun(id: string) {
-    update((draft) => {
+    const existing = current().runs.find((item) => item.id === id)
+    if (!existing) return
+    updateLocal((draft) => {
       const run = draft.runs.find((item) => item.id === id)
       if (!run) return
       run.status = "en_progreso"
       run.closedAt = null
       run.closeType = null
       run.closeNote = ""
+      const counts = projectCounts(draft, run.projectId)
+      counts.openRuns += 1
     })
+    persistRunWrite(existing.projectId, id, "update")
   },
   importAutomationReport(runId: string, report: AutomationReport) {
     const state = current()
@@ -925,7 +1151,8 @@ const actions = {
     if (results.length > 0 && matched.length === 0) {
       throw new Error("No se encontraron resultados que coincidan con los casos incluidos en esta corrida.")
     }
-    update((draft) => {
+    const touchedCaseIds: string[] = []
+    updateLocal((draft) => {
       const target = draft.runs.find((item) => item.id === runId)
       if (!target || target.status === "cerrada") return
       if (report.environment) target.environment = report.environment
@@ -938,6 +1165,7 @@ const actions = {
         item.automationStatus = "automatizado"
         item.automationRef = entry.spec
         if (item.executionType === "manual") item.executionType = "ambos"
+        touchedCaseIds.push(item.id)
       }
       for (const entry of matched) {
         const testCase = byCode.get(entry.caseId.toUpperCase())
@@ -948,12 +1176,25 @@ const actions = {
         result.minutes = typeof entry.durationMs === "number" ? Math.max(0, Math.round(entry.durationMs / 60000)) : result.minutes
       }
     })
+    persistRunWrite(run.projectId, runId, "update")
+    for (const caseId of [...new Set(touchedCaseIds)]) {
+      persistCaseWrite(run.projectId, caseId, "update")
+    }
     return { updated: matched.length, covered: coverage.filter((item) => byCode.has(item.caseId.toUpperCase())).length, ignored: results.length - matched.length }
   },
   deleteRun(id: string) {
-    update((draft) => {
+    let projectId = ""
+    updateLocal((draft) => {
+      const removed = draft.runs.find((item) => item.id === id)
       draft.runs = draft.runs.filter((item) => item.id !== id)
+      if (removed) {
+        projectId = removed.projectId
+        const counts = projectCounts(draft, removed.projectId)
+        counts.runs = Math.max(0, counts.runs - 1)
+        if (removed.status !== "cerrada") counts.openRuns = Math.max(0, counts.openRuns - 1)
+      }
     })
+    if (projectId) void deleteProjectRun(projectId, id)
   },
   setAutoAdvance(value: boolean) {
     update((draft) => {
@@ -961,9 +1202,11 @@ const actions = {
     })
   },
   addCaseAttachment(caseId: string, file: Attachment) {
-    update((draft) => {
+    let projectId = ""
+    updateLocal((draft) => {
       const item = draft.cases.find((candidate) => candidate.id === caseId)
       if (!item) return
+      projectId = item.projectId
       item.attachments.push(file)
       item.updatedAt = new Date().toISOString()
       item.changes.push({
@@ -972,11 +1215,14 @@ const actions = {
         summary: `Adjuntó ${file.name}.`,
       })
     })
+    if (projectId) persistCaseWrite(projectId, caseId, "update")
   },
   removeCaseAttachment(caseId: string, attachmentId: string) {
-    update((draft) => {
+    let projectId = ""
+    updateLocal((draft) => {
       const item = draft.cases.find((candidate) => candidate.id === caseId)
       if (!item) return
+      projectId = item.projectId
       const file = item.attachments.find((candidate) => candidate.id === attachmentId)
       item.attachments = item.attachments.filter((candidate) => candidate.id !== attachmentId)
       item.updatedAt = new Date().toISOString()
@@ -986,6 +1232,7 @@ const actions = {
         summary: `Quitó el adjunto ${file?.name ?? ""}.`.trim(),
       })
     })
+    if (projectId) persistCaseWrite(projectId, caseId, "update")
   },
   createMember(input: { projectId: string; name: string; role: string }) {
     const name = input.name.trim()
@@ -1000,6 +1247,25 @@ const actions = {
       draft.members.push(member)
     })
     return member
+  },
+  /** Keep assignee ids resolvable in reports when the signed-in user is not yet in Equipo. */
+  ensureMember(input: { id: string; projectId: string; name: string; role?: string }) {
+    const name = input.name.trim()
+    if (!input.id || !name) return
+    update((draft) => {
+      const existing = draft.members.find((item) => item.id === input.id && item.projectId === input.projectId)
+      if (existing) {
+        existing.name = name
+        if (input.role !== undefined) existing.role = input.role.trim()
+        return
+      }
+      draft.members.push({
+        id: input.id,
+        projectId: input.projectId,
+        name,
+        role: (input.role ?? "tester").trim(),
+      })
+    })
   },
   updateMember(id: string, patch: { name: string; role: string }) {
     const name = patch.name.trim()
@@ -1039,13 +1305,17 @@ const actions = {
     externalId?: string
     origin?: Defect["origin"]
     originNote?: string
+    status?: DefectStatus
     externalUrl: string
   }) {
     const title = input.title.trim()
     if (!title) throw new Error("Escribe el título del defecto.")
+    const state = current()
+    const number = nextDefectNumber(state, input.projectId)
     const defect: Defect = {
       id: createId("def"),
       projectId: input.projectId,
+      number,
       caseId: input.caseId,
       runId: input.runId,
       title,
@@ -1061,12 +1331,15 @@ const actions = {
       externalId: input.externalId?.trim() ?? "",
       origin: input.origin ?? (input.runId ? "corrida" : "otro"),
       originNote: input.originNote?.trim() ?? "",
-      status: "abierto",
+      status: input.status ?? "abierto",
       externalUrl: input.externalUrl.trim(),
       createdAt: new Date().toISOString(),
     }
-    update((draft) => {
+    updateLocal((draft) => {
       draft.defects.push(defect)
+      const counts = projectCounts(draft, input.projectId)
+      counts.defects += 1
+      counts.maxDefectNumber = Math.max(counts.maxDefectNumber, defect.number)
       const item = input.caseId ? draft.cases.find((candidate) => candidate.id === input.caseId) : undefined
       if (item) {
         item.changes.push({
@@ -1076,6 +1349,7 @@ const actions = {
         })
       }
     })
+    persistDefectWrite(input.projectId, defect.id, "create")
     return defect
   },
   createQuickRun(input: { projectId: string; caseId: string; environment?: string; build?: string; assigneeId?: string | null }) {
@@ -1088,14 +1362,22 @@ const actions = {
     run.closedAt = null
     run.closeType = null
     run.closeNote = ""
-    update((draft) => { draft.runs.push(run) })
+    updateLocal((draft) => {
+      draft.runs.push(run)
+      const counts = projectCounts(draft, input.projectId)
+      counts.runs += 1
+      counts.openRuns += 1
+    })
+    persistRunWrite(input.projectId, run.id, "create")
     return run
   },
   updateDefect(
     id: string,
     patch: { title?: string; description?: string; stepsToReproduce?: string; expected?: string; actual?: string; severity?: Severity; priority?: import("@/lib/types").Priority; assigneeId?: string | null; environment?: string; build?: string; externalId?: string; status?: DefectStatus; externalUrl?: string },
   ) {
-    update((draft) => {
+    const existing = current().defects.find((item) => item.id === id)
+    if (!existing) return
+    updateLocal((draft) => {
       const defect = draft.defects.find((item) => item.id === id)
       if (!defect) return
       if (patch.title !== undefined) {
@@ -1116,15 +1398,39 @@ const actions = {
       if (patch.status) defect.status = patch.status
       if (patch.externalUrl !== undefined) defect.externalUrl = patch.externalUrl.trim()
     })
+    persistDefectWrite(existing.projectId, id, "update")
   },
   deleteDefect(id: string) {
-    update((draft) => {
+    let projectId = ""
+    updateLocal((draft) => {
+      const removed = draft.defects.find((item) => item.id === id)
       draft.defects = draft.defects.filter((item) => item.id !== id)
+      if (removed) {
+        projectId = removed.projectId
+        const counts = projectCounts(draft, removed.projectId)
+        counts.defects = Math.max(0, counts.defects - 1)
+      }
     })
+    if (projectId) void deleteProjectDefect(projectId, id)
   },
 }
 
 function dropProject(draft: DemoState, id: string) {
+  markDeleted(
+    draft,
+    "cases",
+    draft.cases.filter((item) => item.projectId === id).map((item) => item.id),
+  )
+  markDeleted(
+    draft,
+    "runs",
+    draft.runs.filter((item) => item.projectId === id).map((item) => item.id),
+  )
+  markDeleted(
+    draft,
+    "defects",
+    draft.defects.filter((item) => item.projectId === id).map((item) => item.id),
+  )
   draft.projects = draft.projects.filter((item) => item.id !== id)
   draft.sprints = draft.sprints.filter((item) => item.projectId !== id)
   draft.suites = draft.suites.filter((item) => item.projectId !== id)
@@ -1134,6 +1440,7 @@ function dropProject(draft: DemoState, id: string) {
   draft.defects = draft.defects.filter((item) => item.projectId !== id)
   draft.members = draft.members.filter((item) => item.projectId !== id)
   draft.requirements = draft.requirements.filter((item) => item.projectId !== id)
+  if (draft.counts?.byProject) delete draft.counts.byProject[id]
 }
 
 function cleanSteps(steps: CaseDraft["steps"]) {

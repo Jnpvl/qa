@@ -47,6 +47,7 @@ function AlertDialogOverlay({
 function AlertDialogContent({
   className,
   size = "default",
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
   size?: "default" | "sm"
@@ -62,6 +63,11 @@ function AlertDialogContent({
           className
         )}
         {...props}
+        onEscapeKeyDown={(event) => {
+          // Alert dialogs already ignore outside click; also require Cancel/X (no Escape).
+          event.preventDefault()
+          onEscapeKeyDown?.(event)
+        }}
       />
     </AlertDialogPortal>
   )

@@ -9,7 +9,7 @@ import { LandingPage } from "@/components/marketing/landing-page"
 import { Button } from "@/components/ui/button"
 import { useStore, replaceWorkspaceFromBackend } from "@/lib/store"
 import { emptyWorkspace } from "@/lib/migrate"
-import { bootstrapBackend, markBackendUnavailable, setBackendTokenProvider } from "@/lib/backend-sync"
+import { bootstrapBackend, isAuthSessionError, markBackendUnavailable, setBackendTokenProvider } from "@/lib/backend-sync"
 
 type GateState = "waiting" | "syncing" | "ready" | "error"
 
@@ -38,7 +38,7 @@ export function WorkspaceGate({ children }: { children: ReactNode }) {
       return
     }
     if (!auth.authenticated && !auth.invitationToken && pathname !== "/" && pathname !== "/registro" && pathname !== "/ingresar") {
-      router.replace("/")
+      router.replace("/ingresar")
     }
   }, [auth.ready, auth.authenticated, auth.invitationToken, pathname, router])
 
@@ -58,11 +58,16 @@ export function WorkspaceGate({ children }: { children: ReactNode }) {
     }).catch((cause: unknown) => {
       if (!active) return
       startedFor.current = null
+      if (isAuthSessionError(cause)) {
+        auth.logout()
+        router.replace("/ingresar")
+        return
+      }
       setError(cause instanceof Error ? cause.message : "No fue posible conectar con el backend.")
       setState("error")
     })
     return () => { active = false }
-  }, [auth.ready, auth.authenticated, auth.user, authKey, auth.getAccessToken, store.data, retry, state])
+  }, [auth.ready, auth.authenticated, auth.user, authKey, auth.getAccessToken, auth.logout, store.data, retry, state, router])
 
   useEffect(() => {
     if (!auth.authenticated) {
@@ -96,7 +101,7 @@ export function WorkspaceGate({ children }: { children: ReactNode }) {
   if (!auth.authenticated) {
     if (pathname === "/" && !auth.invitationToken) return <LandingPage />
     if (pathname !== "/" && pathname !== "/registro" && pathname !== "/ingresar") {
-      return <Centered title="Volviendo al inicio" detail="Un momento…" loading />
+      return <Centered title="Abriendo el acceso" detail="Un momento…" loading />
     }
     const creatingAccount = Boolean(auth.invitationToken) || pathname === "/registro"
     return (

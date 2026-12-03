@@ -142,8 +142,12 @@ export function SprintsPanel() {
       ) : (
         <ul className="grid gap-3">
           {sprints.map((sprint) => {
-            const cases = data.cases.filter((item) => item.sprintIds.includes(sprint.id)).length
-            const runs = data.runs.filter((item) => item.sprintId === sprint.id).length
+            const sprintCounts = data.counts?.bySprint?.[sprint.id]
+            const cases =
+              sprintCounts?.cases ??
+              data.cases.filter((item) => item.sprintIds.includes(sprint.id)).length
+            const runs =
+              sprintCounts?.runs ?? data.runs.filter((item) => item.sprintId === sprint.id).length
             return (
               <li key={sprint.id} className="rounded-xl border bg-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
