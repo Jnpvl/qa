@@ -1414,7 +1414,22 @@ const actions = {
   },
   updateDefect(
     id: string,
-    patch: { title?: string; description?: string; stepsToReproduce?: string; expected?: string; actual?: string; severity?: Severity; priority?: import("@/lib/types").Priority; assigneeId?: string | null; environment?: string; build?: string; externalId?: string; status?: DefectStatus; externalUrl?: string },
+    patch: {
+      title?: string
+      description?: string
+      stepsToReproduce?: string
+      expected?: string
+      actual?: string
+      caseId?: string | null
+      severity?: Severity
+      priority?: import("@/lib/types").Priority
+      assigneeId?: string | null
+      environment?: string
+      build?: string
+      externalId?: string
+      status?: DefectStatus
+      externalUrl?: string
+    },
   ) {
     const existing = current().defects.find((item) => item.id === id)
     if (!existing) return
@@ -1431,6 +1446,7 @@ const actions = {
       if (patch.stepsToReproduce !== undefined) defect.stepsToReproduce = patch.stepsToReproduce.trim()
       if (patch.expected !== undefined) defect.expected = patch.expected.trim()
       if (patch.actual !== undefined) defect.actual = patch.actual.trim()
+      if (patch.caseId !== undefined) defect.caseId = patch.caseId
       if (patch.priority) defect.priority = patch.priority
       if (patch.assigneeId !== undefined) defect.assigneeId = patch.assigneeId
       if (patch.environment !== undefined) defect.environment = patch.environment.trim()

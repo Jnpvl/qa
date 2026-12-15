@@ -17,7 +17,7 @@ import type {
 import { effectiveSuitePrefix } from "@/lib/suites"
 
 const priorities = new Set(["baja", "media", "alta", "critica"])
-const severities = new Set(["menor", "mayor", "critica", "bloqueante"])
+const severities = new Set(["menor", "media", "mayor", "critica", "bloqueante"])
 const kinds = new Set(["funcional", "regresion", "humo", "interfaz"])
 const executions = new Set(["manual", "automatizado", "ambos"])
 const results = new Set(["pendiente", "passed", "failed", "blocked", "skipped"])

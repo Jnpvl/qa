@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation"
 import { LoaderCircle } from "lucide-react"
 import { isAuthSessionError } from "@/lib/backend-sync"
 import { setModuleEditorDirty } from "@/lib/module-refresh"
-import { fetchProjectCase } from "@/lib/project-lists"
+import { fetchAllProjectDefects, fetchProjectCase } from "@/lib/project-lists"
 import { upsertWorkspaceEntities } from "@/lib/store"
 import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
@@ -150,6 +150,23 @@ export function CaseEditor() {
       active = false
     }
   }, [projectId, isNew, hasCase, caseId])
+
+  // Shell workspace keeps defects:[]; hydrate project defects so "Defectos" lists links.
+  useEffect(() => {
+    if (!projectId || isNew || !caseId) return
+    let active = true
+    void fetchAllProjectDefects(projectId)
+      .then((items) => {
+        if (!active) return
+        upsertWorkspaceEntities({ defects: items })
+      })
+      .catch((cause) => {
+        if (!active || isAuthSessionError(cause)) return
+      })
+    return () => {
+      active = false
+    }
+  }, [projectId, isNew, caseId])
 
   // Load/reset draft in an effect (not during render) so Concurrent + cacheComponents
   // don't trip on setState-in-render while shell hydrate races.

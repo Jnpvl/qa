@@ -94,6 +94,7 @@ export function DefectStatusBadge({ status }: { status: DefectStatus }) {
 
 const severityClass: Record<Severity, string> = {
   menor: "border-border bg-background text-muted-foreground",
+  media: "border-transparent bg-sky-100 text-sky-950",
   mayor: "border-transparent bg-amber-100 text-amber-950",
   critica: "border-transparent bg-orange-100 text-orange-900",
   bloqueante: "border-transparent bg-red-100 text-red-800",

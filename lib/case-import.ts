@@ -54,9 +54,27 @@ const priorities: Record<string, Priority> = {
 
 const severities: Record<string, Severity> = {
   menor: "menor",
+  media: "media",
   mayor: "mayor",
   critica: "critica",
   bloqueante: "bloqueante",
+  // Azure DevOps Severity (and common aliases)
+  critical: "bloqueante",
+  "1": "bloqueante",
+  "1-critical": "bloqueante",
+  "1 - critical": "bloqueante",
+  high: "critica",
+  "2": "critica",
+  "2-high": "critica",
+  "2 - high": "critica",
+  medium: "media",
+  "3": "media",
+  "3-medium": "media",
+  "3 - medium": "media",
+  low: "menor",
+  "4": "menor",
+  "4-low": "menor",
+  "4 - low": "menor",
 }
 
 const statuses: Record<string, CaseStatus> = {
@@ -77,7 +95,8 @@ export function parsePriority(value: string): Priority {
 }
 
 export function parseSeverity(value: string): Severity {
-  return severities[normalize(value)] ?? "mayor"
+  const key = normalize(value).replace(/\s+/g, " ").trim()
+  return severities[key] ?? severities[key.replace(/\s+/g, "")] ?? "mayor"
 }
 
 export function parseStatus(value: string): CaseStatus {

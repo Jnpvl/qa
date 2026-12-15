@@ -28,12 +28,13 @@ export const priorities: Priority[] = ["critica", "alta", "media", "baja"]
 
 export const severityLabel: Record<Severity, string> = {
   menor: "Menor",
+  media: "Media",
   mayor: "Mayor",
   critica: "Crítica",
   bloqueante: "Bloqueante",
 }
 
-export const severities: Severity[] = ["bloqueante", "critica", "mayor", "menor"]
+export const severities: Severity[] = ["bloqueante", "critica", "mayor", "media", "menor"]
 
 export const kindLabel: Record<CaseKind, string> = {
   funcional: "Funcional",

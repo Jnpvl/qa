@@ -28,7 +28,7 @@ import {
   severities,
   severityLabel,
 } from "@/lib/labels"
-import { fetchProjectDefects } from "@/lib/project-lists"
+import { fetchAllProjectCases, fetchProjectDefects } from "@/lib/project-lists"
 import { upsertWorkspaceEntities } from "@/lib/store"
 import { caseCode, defectCode, formatDateTime } from "@/lib/text"
 import { useWorkspace } from "@/components/use-workspace"
@@ -114,7 +114,19 @@ export function DefectsPanel() {
     setListLoading(true)
     setListError("")
     try {
-      const body = await fetchProjectDefects(projectId, { page, pageSize, status })
+      // Shell workspace may have empty cases[]; hydrate cases so the Caso column
+      // and the create/edit select resolve codes outside open suites.
+      const [body] = await Promise.all([
+        fetchProjectDefects(projectId, { page, pageSize, status }),
+        fetchAllProjectCases(projectId)
+          .then((cases) => {
+            upsertWorkspaceEntities({ cases })
+          })
+          .catch((cause) => {
+            if (isAuthSessionError(cause)) throw cause
+            // Defects list still useful without case labels.
+          }),
+      ])
       const items = body.items.map((item) => ({
         ...item,
         resolvedAt: item.resolvedAt ?? null,
@@ -216,6 +228,7 @@ export function DefectsPanel() {
           stepsToReproduce: form.stepsToReproduce,
           expected: form.expected,
           actual: form.actual,
+          caseId: form.caseId === "none" ? null : form.caseId,
           severity: form.severity,
           status: form.status,
           priority: form.priority,
@@ -719,36 +732,35 @@ export function DefectsPanel() {
                   <Input value={form.build} onChange={(e) => patchForm({ build: e.target.value })} placeholder="1.2.3" />
                 </FormField>
               </div>
+              <FormField label="Caso relacionado (opcional)">
+                <EnumSelect
+                  ariaLabel="Caso relacionado"
+                  value={form.caseId}
+                  onChange={(caseId) => patchForm({ caseId })}
+                  options={[
+                    { value: "none", label: "Sin caso" },
+                    ...data.cases
+                      .filter((item) => item.projectId === project.id)
+                      .map((item) => ({
+                        value: item.id,
+                        label: `${caseCode(project.key, item.number, item.idPrefix, item.customId)} · ${item.title}`,
+                      })),
+                  ]}
+                />
+              </FormField>
               {dialogMode === "create" ? (
-                <>
-                  <FormField label="Caso relacionado (opcional)">
-                    <EnumSelect
-                      value={form.caseId}
-                      onChange={(caseId) => patchForm({ caseId })}
-                      options={[
-                        { value: "none", label: "Sin caso" },
-                        ...data.cases
-                          .filter((item) => item.projectId === project.id)
-                          .map((item) => ({
-                            value: item.id,
-                            label: `${caseCode(project.key, item.number, item.idPrefix, item.customId)} · ${item.title}`,
-                          })),
-                      ]}
-                    />
-                  </FormField>
-                  <FormField label="Origen">
-                    <EnumSelect
-                      value={form.origin}
-                      onChange={(origin) => patchForm({ origin })}
-                      options={[
-                        { value: "exploratoria", label: "Prueba exploratoria" },
-                        { value: "soporte", label: "Soporte" },
-                        { value: "produccion", label: "Producción" },
-                        { value: "otro", label: "Otro" },
-                      ]}
-                    />
-                  </FormField>
-                </>
+                <FormField label="Origen">
+                  <EnumSelect
+                    value={form.origin}
+                    onChange={(origin) => patchForm({ origin })}
+                    options={[
+                      { value: "exploratoria", label: "Prueba exploratoria" },
+                      { value: "soporte", label: "Soporte" },
+                      { value: "produccion", label: "Producción" },
+                      { value: "otro", label: "Otro" },
+                    ]}
+                  />
+                </FormField>
               ) : null}
               <FormField
                 label="Enlace o ID de Azure (opcional)"

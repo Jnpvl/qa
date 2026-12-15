@@ -1,5 +1,5 @@
 export type Priority = "baja" | "media" | "alta" | "critica"
-export type Severity = "menor" | "mayor" | "critica" | "bloqueante"
+export type Severity = "menor" | "media" | "mayor" | "critica" | "bloqueante"
 export type CaseKind = "funcional" | "regresion" | "humo" | "interfaz"
 export type ExecutionType = "manual" | "automatizado" | "ambos"
 export type CaseStatus = "borrador" | "activo" | "obsoleto"

@@ -55,6 +55,27 @@ export async function fetchProjectDefects(
   )
 }
 
+/** Walk pages (max pageSize 200) so case editor / cross-links can resolve defects outside the shell. */
+export async function fetchAllProjectDefects(
+  projectId: string,
+  query: { status?: string } = {},
+) {
+  const items: Defect[] = []
+  let page = 1
+  let pageCount = 1
+  do {
+    const body = await fetchProjectDefects(projectId, {
+      ...query,
+      page,
+      pageSize: 200,
+    })
+    items.push(...body.items)
+    pageCount = body.pageCount
+    page += 1
+  } while (page <= pageCount)
+  return items
+}
+
 export async function fetchProjectCases(projectId: string, query: CaseListQuery) {
   const params = new URLSearchParams()
   params.set("page", String(query.page))
