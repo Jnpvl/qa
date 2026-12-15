@@ -75,8 +75,8 @@ npm run build
 
 1. Importa este repositorio en Vercel.
 2. El framework es Next.js. Deja el comando de build en `npm run build` y el de instalación en `npm install`.
-3. El frontend usa por defecto `https://qa-api.161-35-59-139.sslip.io` en producción. Configura `NEXT_PUBLIC_QA_API_URL` solo si quieres sobrescribir ese destino.
-4. Despliega `qa-api` por separado y configura su CORS para el dominio de Vercel. Los secretos de base de datos y de sesión viven solo en el backend.
+3. Deja `NEXT_PUBLIC_QA_API_URL` vacío. El navegador llama same-origin `/api/*` y Next hace rewrite al API (`QA_API_PROXY_TARGET`, por defecto `https://qa-api.161-35-59-139.sslip.io` en producción). Así Guardar casos (PATCH) no depende de CORS.
+4. Despliega `qa-api` por separado. En Vercel del front, opcionalmente fija `QA_API_PROXY_TARGET` al host del API. CORS del API sigue siendo respaldo (incluye PATCH/DELETE); los secretos viven solo en el backend.
 5. Deploy.
 
 ## Renombrar el producto
