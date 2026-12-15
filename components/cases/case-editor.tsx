@@ -202,6 +202,41 @@ export function CaseEditor() {
     return () => setModuleEditorDirty("case-editor", false)
   }, [dirty])
 
+  // Must stay above early returns — otherwise React sees a changing hook count
+  // when the workspace finishes loading on /casos/nuevo (error boundary).
+  useEffect(() => {
+    if (isNew || !testCase || !project) return
+    const currentId = testCase.id
+    const projectIdForNav = project.id
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key !== "j" && key !== "k") return
+      const index = siblingCases.findIndex((item) => item.id === currentId)
+      if (index < 0) return
+      const next =
+        key === "j"
+          ? siblingCases[Math.min(siblingCases.length - 1, index + 1)]
+          : siblingCases[Math.max(0, index - 1)]
+      if (!next || next.id === currentId) return
+      event.preventDefault()
+      const destination = `/proyectos/${projectIdForNav}/casos/${next.id}`
+      setSuiteSheetOpen(false)
+      if (dirty) {
+        setPendingNavigation({ destination })
+        setLeaveOpen(true)
+      } else {
+        router.push(destination)
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [isNew, testCase, project, siblingCases, dirty, router])
+
   if (!data || !project) return <MissingProject />
 
   if (!isNew && !testCase) {
@@ -326,32 +361,6 @@ export function CaseEditor() {
       router.push(destination)
     }
   }
-
-  useEffect(() => {
-    if (isNew || !testCase || !project) return
-    const currentId = testCase.id
-    const projectIdForNav = project.id
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
-        return
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      const key = event.key.toLowerCase()
-      if (key !== "j" && key !== "k") return
-      const index = siblingCases.findIndex((item) => item.id === currentId)
-      if (index < 0) return
-      const next =
-        key === "j"
-          ? siblingCases[Math.min(siblingCases.length - 1, index + 1)]
-          : siblingCases[Math.max(0, index - 1)]
-      if (!next || next.id === currentId) return
-      event.preventDefault()
-      requestNavigation(`/proyectos/${projectIdForNav}/casos/${next.id}`)
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [isNew, testCase, project, siblingCases, dirty])
 
   async function saveAndNavigate() {
     if (!pendingNavigation || saving) return
