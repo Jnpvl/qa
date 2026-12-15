@@ -34,15 +34,21 @@ function notifyUnauthorized() {
 export async function authenticatedRequest(path: string, init?: RequestInit) {
   if (!tokenProvider) throw new Error("No hay una sesión para guardar en el backend.")
   const token = await tokenProvider()
-  const response = await fetch(`${apiBase}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      ...init?.headers,
-    },
-  })
+  let response: Response
+  try {
+    response = await fetch(`${apiBase}${path}`, {
+      ...init,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...init?.headers,
+      },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error
+    throw new Error("No se pudo contactar el servidor. El cambio no se guardó.")
+  }
   if (response.status === 401) {
     ready = false
     notifyUnauthorized()
@@ -108,24 +114,75 @@ export async function reloadWorkspaceFromBackend() {
   return remote.state
 }
 
-function savePayload(state: DemoState) {
+export type WorkspaceHeavyWrite = {
+  /** Full records. Shell merge replaces each id; it does not patch fields. */
+  cases?: DemoState["cases"]
+  runs?: DemoState["runs"]
+  defects?: DemoState["defects"]
+  deleted?: Partial<NonNullable<DemoState["deleted"]>>
+}
+
+type BackendSaveOptions = {
+  /** Caller shows the error; skip the global sync toast. */
+  silent?: boolean
+  /** Reject instead of no-op when there is no session. */
+  failIfUnavailable?: boolean
+}
+
+function unionIds(current: string[] | undefined, extra: string[] | undefined) {
+  if (!extra?.length) return current ?? []
+  return [...new Set([...(current ?? []), ...extra])]
+}
+
+function replaceById<T extends { id: string }>(items: T[], updates: T[]) {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  for (const item of updates) byId.set(item.id, structuredClone(item))
+  return [...byId.values()]
+}
+
+function savePayload(state: DemoState, heavy?: WorkspaceHeavyWrite) {
   const shell = state.shell !== false
   const payload: DemoState = {
     ...structuredClone(state),
     shell,
-    deleted: state.deleted ?? { cases: [], runs: [], defects: [] },
+    deleted: {
+      cases: unionIds(state.deleted?.cases, heavy?.deleted?.cases),
+      runs: unionIds(state.deleted?.runs, heavy?.deleted?.runs),
+      defects: unionIds(state.deleted?.defects, heavy?.deleted?.defects),
+    },
   }
   if (!shell) {
     delete payload.shell
     delete payload.counts
     delete payload.deleted
-  } else {
-    // Heavies persist via resource APIs; shell PUT only merges lights + optional tombstones.
-    payload.cases = []
-    payload.runs = []
-    payload.defects = []
+    if (heavy?.cases?.length) payload.cases = replaceById(payload.cases, heavy.cases)
+    if (heavy?.runs?.length) payload.runs = replaceById(payload.runs, heavy.runs)
+    if (heavy?.defects?.length) payload.defects = replaceById(payload.defects, heavy.defects)
+    const dropCases = new Set(heavy?.deleted?.cases ?? [])
+    const dropRuns = new Set(heavy?.deleted?.runs ?? [])
+    const dropDefects = new Set(heavy?.deleted?.defects ?? [])
+    if (dropCases.size) payload.cases = payload.cases.filter((item) => !dropCases.has(item.id))
+    if (dropRuns.size) payload.runs = payload.runs.filter((item) => !dropRuns.has(item.id))
+    if (dropDefects.size) payload.defects = payload.defects.filter((item) => !dropDefects.has(item.id))
+    return payload
   }
+  // Empty heavy arrays leave stored rows in place. Provided rows replace those ids entirely.
+  payload.cases = heavy?.cases?.length ? structuredClone(heavy.cases) : []
+  payload.runs = heavy?.runs?.length ? structuredClone(heavy.runs) : []
+  payload.defects = heavy?.defects?.length ? structuredClone(heavy.defects) : []
   return payload
+}
+
+function assertCompleteHeavy(heavy?: WorkspaceHeavyWrite) {
+  if (heavy?.cases?.some((item) => !item.id || !item.projectId || typeof item.title !== "string" || !Array.isArray(item.steps))) {
+    throw new Error("No se guardó el caso porque el cliente no tiene el caso completo.")
+  }
+  if (heavy?.runs?.some((run) => !run.id || !Array.isArray(run.results))) {
+    throw new Error("No se guardó la corrida porque el cliente no tiene sus resultados.")
+  }
+  if (heavy?.defects?.some((item) => !item.id || !item.projectId || typeof item.title !== "string")) {
+    throw new Error("No se guardó el defecto porque el cliente no tiene el defecto completo.")
+  }
 }
 
 export function currentBackendRevision() {
@@ -161,10 +218,16 @@ export function queueResourceWrite<T extends { revision: number }>(
   return work
 }
 
-export function queueBackendSave(state: DemoState): Promise<void> {
-  if (!ready || !tokenProvider) return Promise.resolve()
-  const snapshot = savePayload(state)
+export function queueBackendSave(state: DemoState, heavy?: WorkspaceHeavyWrite, options?: BackendSaveOptions): Promise<void> {
+  if (!ready || !tokenProvider) {
+    if (options?.failIfUnavailable) {
+      return Promise.reject(new Error("No hay una sesión para guardar en el backend."))
+    }
+    return Promise.resolve()
+  }
+  const snapshot = savePayload(state, heavy)
   const save = pending.then(async () => {
+    assertCompleteHeavy(heavy)
     const result = await authenticatedRequest("/api/v1/workspace", {
       method: "PUT",
       body: JSON.stringify({ state: snapshot, expectedRevision: revision }),
@@ -183,6 +246,7 @@ export function queueBackendSave(state: DemoState): Promise<void> {
       // Session-lost already notified by authenticatedRequest.
       return
     }
+    if (options?.silent) return
     const message = error instanceof Error ? error.message : "No se pudo sincronizar con el backend."
     window.dispatchEvent(new CustomEvent("qa-backend-sync", { detail: { status: "error", message } }))
   })

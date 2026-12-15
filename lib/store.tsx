@@ -18,7 +18,6 @@ import {
   deleteProjectCases,
   deleteProjectDefect,
   deleteProjectRun,
-  patchProjectRunResult,
   updateProjectCase,
   updateProjectDefect,
   updateProjectRun,
@@ -90,7 +89,7 @@ function update(recipe: (draft: DemoState) => void) {
   return saved
 }
 
-/** Local-only mutation for heavies persisted via resource APIs (no workspace PUT). */
+/** Local mutation that does not itself queue a shell save. Callers persist heavies. */
 function updateLocal(recipe: (draft: DemoState) => void) {
   if (!snapshot) throw new Error("El espacio de trabajo todavía está cargando.")
   const next = structuredClone(snapshot)
@@ -111,35 +110,35 @@ function current() {
   return snapshot
 }
 
+function isSavedCase(value: unknown): value is { item: TestCase } {
+  return Boolean(value && typeof value === "object" && "item" in value && (value as { item?: unknown }).item)
+}
+
 function persistCaseWrite(projectId: string, caseId: string, mode: "create" | "update") {
-  const item = snapshot?.cases.find((row) => row.id === caseId)
-  if (!item) return Promise.resolve(null)
-  const write = mode === "create" ? createProjectCase(projectId, item) : updateProjectCase(projectId, item)
+  const state = snapshot
+  const item = state?.cases.find((row) => row.id === caseId)
+  if (!state || !item) return Promise.resolve(null)
+  const write = mode === "create" ? createProjectCase(projectId, item) : updateProjectCase(state, item)
   return Promise.resolve(write).then((result) => {
-    if (result?.item) upsertWorkspaceEntities({ cases: [result.item] })
+    if (isSavedCase(result)) upsertWorkspaceEntities({ cases: [result.item] })
     return result
   })
 }
 
 function persistRunWrite(projectId: string, runId: string, mode: "create" | "update") {
-  const item = snapshot?.runs.find((row) => row.id === runId)
-  if (!item) return
-  void (mode === "create" ? createProjectRun(projectId, item) : updateProjectRun(projectId, item))
+  const state = snapshot
+  const item = state?.runs.find((row) => row.id === runId)
+  if (!state || !item) return
+  const write = mode === "create" ? createProjectRun(projectId, item) : updateProjectRun(state, item)
+  if (write) void Promise.resolve(write).catch(() => undefined)
 }
 
-function persistDefectWrite(
-  projectId: string,
-  defectId: string,
-  mode: "create" | "update",
-  options?: { reopen?: boolean },
-) {
-  const item = snapshot?.defects.find((row) => row.id === defectId)
-  if (!item) return
-  void (
-    mode === "create"
-      ? createProjectDefect(projectId, item)
-      : updateProjectDefect(projectId, item, options)
-  )
+function persistDefectWrite(projectId: string, defectId: string, mode: "create" | "update") {
+  const state = snapshot
+  const item = state?.defects.find((row) => row.id === defectId)
+  if (!state || !item) return
+  const write = mode === "create" ? createProjectDefect(projectId, item) : updateProjectDefect(state, item)
+  if (write) void Promise.resolve(write).catch(() => undefined)
 }
 
 export function replaceWorkspaceFromBackend(raw: unknown) {
@@ -837,30 +836,35 @@ const actions = {
     }
     const steps = cleanSteps(draft.steps)
     const summary = changeSummary(existing, { ...draft, title }, steps)
+    const updatedAt = new Date().toISOString()
+    const nextItem: TestCase = {
+      ...structuredClone(existing),
+      suiteId: draft.suiteId,
+      idPrefix: effectiveSuitePrefix(state.suites, draft.suiteId),
+      title,
+      preconditions: draft.preconditions.trim(),
+      steps,
+      priority: draft.priority,
+      severity: draft.severity,
+      kind: draft.kind,
+      executionType: draft.executionType,
+      tags: uniqueTags(draft.tags),
+      status: draft.status,
+      sprintIds: [...new Set(draft.sprintIds)],
+      requirementIds: [...new Set(draft.requirementIds)],
+      automationStatus: draft.automationStatus,
+      automationRef: draft.automationRef.trim(),
+      updatedAt,
+      changes: summary
+        ? [...(existing.changes ?? []), { id: createId("chg"), at: updatedAt, summary }]
+        : [...(existing.changes ?? [])],
+    }
+    delete (nextItem as TestCase & { lastResult?: unknown }).lastResult
+    await updateProjectCase(state, nextItem, { silent: true })
     updateLocal((next) => {
-      const item = next.cases.find((candidate) => candidate.id === id)
-      if (!item) return
-      item.suiteId = draft.suiteId
-      item.idPrefix = effectiveSuitePrefix(next.suites, draft.suiteId)
-      item.title = title
-      item.preconditions = draft.preconditions.trim()
-      item.steps = steps
-      item.priority = draft.priority
-      item.severity = draft.severity
-      item.kind = draft.kind
-      item.executionType = draft.executionType
-      item.tags = uniqueTags(draft.tags)
-      item.status = draft.status
-      item.sprintIds = [...new Set(draft.sprintIds)]
-      item.requirementIds = [...new Set(draft.requirementIds)]
-      item.automationStatus = draft.automationStatus
-      item.automationRef = draft.automationRef.trim()
-      item.updatedAt = new Date().toISOString()
-      if (summary) {
-        item.changes.push({ id: createId("chg"), at: item.updatedAt, summary })
-      }
+      const index = next.cases.findIndex((candidate) => candidate.id === id)
+      if (index >= 0) next.cases[index] = nextItem
     })
-    await persistCaseWrite(existing.projectId, id, "update")
   },
   deleteCases(ids: string[]) {
     const drop = new Set(ids)
@@ -1133,8 +1137,7 @@ const actions = {
       if (patch.attachment !== undefined) result.attachment = patch.attachment
       if (patch.minutes !== undefined) result.minutes = patch.minutes
     })
-    const next = current().runs.find((item) => item.id === runId)?.results.find((item) => item.caseId === caseId)
-    if (next) void patchProjectRunResult(run.projectId, runId, caseId, { ...next })
+    persistRunWrite(run.projectId, runId, "update")
     return true
   },
   closeRun(id: string, closeType: "completa" | "parcial" = "completa", closeNote = "") {
@@ -1223,18 +1226,16 @@ const actions = {
     return { updated: matched.length, covered: coverage.filter((item) => byCode.has(item.caseId.toUpperCase())).length, ignored: results.length - matched.length }
   },
   deleteRun(id: string) {
-    let projectId = ""
     updateLocal((draft) => {
       const removed = draft.runs.find((item) => item.id === id)
       draft.runs = draft.runs.filter((item) => item.id !== id)
       if (removed) {
-        projectId = removed.projectId
         const counts = projectCounts(draft, removed.projectId)
         counts.runs = Math.max(0, counts.runs - 1)
         if (removed.status !== "cerrada") counts.openRuns = Math.max(0, counts.openRuns - 1)
       }
     })
-    if (projectId) void deleteProjectRun(projectId, id)
+    void Promise.resolve(deleteProjectRun(current(), id)).catch(() => undefined)
   },
   setAutoAdvance(value: boolean) {
     update((draft) => {
@@ -1466,20 +1467,18 @@ const actions = {
       defect.status = status
       defect.resolvedAt = null
     })
-    persistDefectWrite(existing.projectId, id, "update", { reopen: true })
+    persistDefectWrite(existing.projectId, id, "update")
   },
   deleteDefect(id: string) {
-    let projectId = ""
     updateLocal((draft) => {
       const removed = draft.defects.find((item) => item.id === id)
       draft.defects = draft.defects.filter((item) => item.id !== id)
       if (removed) {
-        projectId = removed.projectId
         const counts = projectCounts(draft, removed.projectId)
         counts.defects = Math.max(0, counts.defects - 1)
       }
     })
-    if (projectId) void deleteProjectDefect(projectId, id)
+    void Promise.resolve(deleteProjectDefect(current(), id)).catch(() => undefined)
   },
 }
 
