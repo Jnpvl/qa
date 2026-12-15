@@ -130,6 +130,7 @@ export function CaseEditor() {
   // Depend on id / presence, not project|testCase object identity after shell upserts.
   const projectId = project?.id
   const hasCase = Boolean(testCase)
+  const preferredSuiteId = store.preferredSuiteId
   useEffect(() => {
     if (!projectId || isNew || hasCase || !caseId) return
     let active = true
@@ -150,32 +151,41 @@ export function CaseEditor() {
     }
   }, [projectId, isNew, hasCase, caseId])
 
-  if (project && loadedKey !== loadKey) {
-    setLoadedKey(loadKey)
-    setDetailsOpen(false)
-    if (isNew) {
-      const preferred = suites.find((suite) => suite.id === store.preferredSuiteId)?.id ?? suites[0]?.id ?? ""
-      setNavigationSuiteId(preferred)
-      const next = blank(preferred)
-      setDraft(next)
-      setBaseline(JSON.stringify(next))
-    } else if (testCase) {
+  // Load/reset draft in an effect (not during render) so Concurrent + cacheComponents
+  // don't trip on setState-in-render while shell hydrate races.
+  const testCaseId = testCase?.id
+  const testCaseUpdatedAt = testCase?.updatedAt
+  useEffect(() => {
+    if (!project) return
+    if (loadedKey !== loadKey) {
+      setLoadedKey(loadKey)
+      setDetailsOpen(false)
+      if (isNew) {
+        const preferred = suites.find((suite) => suite.id === preferredSuiteId)?.id ?? suites[0]?.id ?? ""
+        setNavigationSuiteId(preferred)
+        const next = blank(preferred)
+        setDraft(next)
+        setBaseline(JSON.stringify(next))
+      } else if (testCase) {
+        setNavigationSuiteId(testCase.suiteId)
+        const next = toDraft(testCase)
+        setDraft(next)
+        setBaseline(JSON.stringify(next))
+      } else {
+        setDraft(null)
+        setBaseline("")
+      }
+      return
+    }
+    if (!isNew && testCase && draft === null) {
       setNavigationSuiteId(testCase.suiteId)
       const next = toDraft(testCase)
       setDraft(next)
       setBaseline(JSON.stringify(next))
-    } else {
-      // Shell workspace has no cases until fetchProjectCase upserts — keep draft null.
-      setDraft(null)
-      setBaseline("")
     }
-  } else if (project && !isNew && testCase && draft === null && loadedKey === loadKey) {
-    // Same route key: case arrived after hydrate. Without this, draft stays null and main is blank.
-    setNavigationSuiteId(testCase.suiteId)
-    const next = toDraft(testCase)
-    setDraft(next)
-    setBaseline(JSON.stringify(next))
-  }
+    // suites/preferredSuiteId only matter when seeding a blank "nuevo" draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- avoid resetting draft on every store emit
+  }, [project, loadKey, loadedKey, isNew, testCaseId, testCaseUpdatedAt, draft, preferredSuiteId])
 
   const dirty = draft ? JSON.stringify(draft) !== baseline : false
 

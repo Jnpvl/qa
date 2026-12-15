@@ -76,7 +76,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <>
         <AppSkeleton />
-        <div className="hidden">{children}</div>
+        <div className="hidden" aria-hidden>
+          {children}
+        </div>
       </>
     )
   }
