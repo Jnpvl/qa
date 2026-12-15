@@ -332,13 +332,17 @@ export function CaseEditor() {
     const payload = { ...draft, suiteId }
     try {
       if (isNew) {
-        const created = store.createCase(project.id, payload)
+        const created = await store.createCase(project.id, payload)
         await store.flushPendingSave()
         toast.success("Caso creado")
         const next = toDraft(created)
         setDraft(next)
         setBaseline(JSON.stringify(next))
-        if (navigateAfterCreate) router.replace(`/proyectos/${project.id}/casos/${created.id}`)
+        if (navigateAfterCreate) {
+          // Full load avoids cacheComponents keeping /nuevo mounted beside the new id
+          // (duplicate #case-title forms break subsequent edits/saves).
+          window.location.assign(`/proyectos/${project.id}/casos/${created.id}`)
+        }
       } else {
         await store.updateCase(caseId, payload)
         const saved = JSON.stringify(payload)

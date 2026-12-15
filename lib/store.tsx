@@ -113,8 +113,12 @@ function current() {
 
 function persistCaseWrite(projectId: string, caseId: string, mode: "create" | "update") {
   const item = snapshot?.cases.find((row) => row.id === caseId)
-  if (!item) return
-  void (mode === "create" ? createProjectCase(projectId, item) : updateProjectCase(projectId, item))
+  if (!item) return Promise.resolve(null)
+  const write = mode === "create" ? createProjectCase(projectId, item) : updateProjectCase(projectId, item)
+  return Promise.resolve(write).then((result) => {
+    if (result?.item) upsertWorkspaceEntities({ cases: [result.item] })
+    return result
+  })
 }
 
 function persistRunWrite(projectId: string, runId: string, mode: "create" | "update") {
@@ -192,6 +196,17 @@ export function replaceWorkspaceMembers(members: DemoState["members"]) {
 }
 
 /** Merge API page rows into the local store without queuing a backend save. */
+function isFresherEntity(
+  incoming: { updatedAt?: string; createdAt?: string },
+  existing: { updatedAt?: string; createdAt?: string } | undefined,
+) {
+  if (!existing) return true
+  const nextTs = Date.parse(incoming.updatedAt || incoming.createdAt || "")
+  const prevTs = Date.parse(existing.updatedAt || existing.createdAt || "")
+  if (Number.isFinite(nextTs) && Number.isFinite(prevTs)) return nextTs >= prevTs
+  return true
+}
+
 export function upsertWorkspaceEntities(input: {
   cases?: TestCase[]
   runs?: TestRun[]
@@ -202,17 +217,27 @@ export function upsertWorkspaceEntities(input: {
   const next = structuredClone(snapshot)
   if (input.cases?.length) {
     const byId = new Map(next.cases.map((item) => [item.id, item]))
-    for (const item of input.cases) byId.set(item.id, item)
+    for (const item of input.cases) {
+      // Drop stale hydrate GETs that finish after a newer local/API save.
+      if (!isFresherEntity(item, byId.get(item.id))) continue
+      byId.set(item.id, item)
+    }
     next.cases = [...byId.values()]
   }
   if (input.runs?.length) {
     const byId = new Map(next.runs.map((item) => [item.id, item]))
-    for (const item of input.runs) byId.set(item.id, item)
+    for (const item of input.runs) {
+      if (!isFresherEntity(item, byId.get(item.id))) continue
+      byId.set(item.id, item)
+    }
     next.runs = [...byId.values()]
   }
   if (input.defects?.length) {
     const byId = new Map(next.defects.map((item) => [item.id, item]))
-    for (const item of input.defects) byId.set(item.id, item)
+    for (const item of input.defects) {
+      if (!isFresherEntity(item, byId.get(item.id))) continue
+      byId.set(item.id, item)
+    }
     next.defects = [...byId.values()]
   }
   if (input.requirements?.length) {
@@ -773,7 +798,7 @@ const actions = {
       suitesCreated: stagedSuites.length - state.suites.length,
     }
   },
-  createCase(projectId: string, draft: CaseDraft) {
+  async createCase(projectId: string, draft: CaseDraft) {
     const state = current()
     const title = draft.title.trim()
     if (!title) throw new Error("Escribe el título del caso.")
@@ -797,10 +822,10 @@ const actions = {
         next.counts.bySuite[testCase.suiteId] = (next.counts.bySuite[testCase.suiteId] ?? 0) + 1
       }
     })
-    persistCaseWrite(projectId, testCase.id, "create")
+    await persistCaseWrite(projectId, testCase.id, "create")
     return testCase
   },
-  updateCase(id: string, draft: CaseDraft) {
+  async updateCase(id: string, draft: CaseDraft) {
     const state = current()
     const title = draft.title.trim()
     if (!title) throw new Error("Escribe el título del caso.")
@@ -835,7 +860,7 @@ const actions = {
         item.changes.push({ id: createId("chg"), at: item.updatedAt, summary })
       }
     })
-    persistCaseWrite(existing.projectId, id, "update")
+    await persistCaseWrite(existing.projectId, id, "update")
   },
   deleteCases(ids: string[]) {
     const drop = new Set(ids)
