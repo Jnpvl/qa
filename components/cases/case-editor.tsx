@@ -55,18 +55,19 @@ import { product } from "@/lib/product"
 import type { CaseDraft, TestCase } from "@/lib/types"
 
 function toDraft(testCase: TestCase): CaseDraft {
+  const steps = Array.isArray(testCase.steps) ? testCase.steps : []
   return {
     suiteId: testCase.suiteId,
-    title: testCase.title,
-    preconditions: testCase.preconditions,
-    steps: testCase.steps.map((step) => ({ ...step })),
-    priority: testCase.priority,
-    severity: testCase.severity,
-    kind: testCase.kind,
-    executionType: testCase.executionType,
-    tags: [...testCase.tags],
-    status: testCase.status,
-    sprintIds: [...testCase.sprintIds],
+    title: testCase.title ?? "",
+    preconditions: testCase.preconditions ?? "",
+    steps: steps.length > 0 ? steps.map((step) => ({ ...step })) : [{ id: "st_draft", action: "", expected: "" }],
+    priority: testCase.priority ?? "media",
+    severity: testCase.severity ?? "mayor",
+    kind: testCase.kind ?? "funcional",
+    executionType: testCase.executionType ?? "manual",
+    tags: [...(testCase.tags ?? [])],
+    status: testCase.status ?? "borrador",
+    sprintIds: [...(testCase.sprintIds ?? [])],
     requirementIds: [...(testCase.requirementIds ?? [])],
     automationStatus: testCase.automationStatus ?? "candidato",
     automationRef: testCase.automationRef ?? "",
@@ -164,9 +165,16 @@ export function CaseEditor() {
       setDraft(next)
       setBaseline(JSON.stringify(next))
     } else {
+      // Shell workspace has no cases until fetchProjectCase upserts — keep draft null.
       setDraft(null)
       setBaseline("")
     }
+  } else if (project && !isNew && testCase && draft === null && loadedKey === loadKey) {
+    // Same route key: case arrived after hydrate. Without this, draft stays null and main is blank.
+    setNavigationSuiteId(testCase.suiteId)
+    const next = toDraft(testCase)
+    setDraft(next)
+    setBaseline(JSON.stringify(next))
   }
 
   const dirty = draft ? JSON.stringify(draft) !== baseline : false
@@ -837,11 +845,11 @@ export function CaseEditor() {
         <p className="text-xs text-muted-foreground">Imagen o archivo de hasta 350 KB. Se guarda con el caso.</p>
         {testCase ? (
           <>
-            {testCase.attachments.length === 0 ? (
+            {(testCase.attachments ?? []).length === 0 ? (
               <p className="text-sm text-muted-foreground">Este caso no tiene adjuntos.</p>
             ) : (
               <ul className="grid gap-2">
-                {testCase.attachments.map((file) => (
+                {(testCase.attachments ?? []).map((file) => (
                   <li key={file.id} className="flex flex-wrap items-center gap-2 text-sm">
                     <a className="break-all underline-offset-2 hover:underline" href={file.dataUrl} download={file.name}>
                       {file.name}
@@ -872,11 +880,11 @@ export function CaseEditor() {
         <div className="grid gap-4">
           <section className="grid gap-2">
             <h2 className="text-sm font-medium">Historial de cambios</h2>
-            {testCase.changes.length === 0 ? (
+            {(testCase.changes ?? []).length === 0 ? (
               <p className="text-sm text-muted-foreground">Todavía no hay cambios registrados.</p>
             ) : (
               <ul className="grid gap-2">
-                {[...testCase.changes].reverse().map((change) => (
+                {[...(testCase.changes ?? [])].reverse().map((change) => (
                   <li key={change.id} className="text-sm">
                     <span className="text-muted-foreground">{formatDateTime(change.at)} · </span>
                     {change.summary}
