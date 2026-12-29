@@ -24,6 +24,7 @@ import {
   updateProjectRun,
 } from "@/lib/project-writes"
 import { readState, writeState } from "@/lib/storage"
+import { idPrefixForCaseUpdate } from "@/lib/case-identity"
 import { descendantIds, effectiveSuitePrefix, wouldCycle } from "@/lib/suites"
 import { caseCode, createId, isProjectKey, normalize } from "@/lib/text"
 import type {
@@ -840,8 +841,8 @@ const actions = {
     updateLocal((next) => {
       const item = next.cases.find((candidate) => candidate.id === id)
       if (!item) return
+      item.idPrefix = idPrefixForCaseUpdate(item, draft.suiteId, next.suites)
       item.suiteId = draft.suiteId
-      item.idPrefix = effectiveSuitePrefix(next.suites, draft.suiteId)
       item.title = title
       item.preconditions = draft.preconditions.trim()
       item.steps = steps
